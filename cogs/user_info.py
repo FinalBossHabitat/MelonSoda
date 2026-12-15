@@ -103,7 +103,7 @@ class UserInfo(commands.Cog):
         pages: list[tuple[discord.Embed | None, str | None]] = [(profile, None)]
         for start in range(0, len(quotes), QUOTES_PER_PAGE):
             batch = quotes[start : start + QUOTES_PER_PAGE]
-            lines = [f"**{member.display_name}의 최신 어록**"]
+            lines: list[str] = []
             for quote in batch:
                 jump_url = (
                     f"https://discord.com/channels/{guild.id}/{quote['channel_id']}/{quote['message_id']}"
@@ -114,11 +114,20 @@ class UserInfo(commands.Cog):
                     quote.get("has_embed", False),
                     limit=180,
                 )
-                lines.append(f"📌 {quote['reaction_count']} · {message_text} | {jump_url}")
-            pages.append((None, "\n".join(lines)))
+                lines.append(f"📌 **{quote['reaction_count']}** · {message_text}\n원본 메시지 - {jump_url}")
+            quote_embed = discord.Embed(
+                title=f"{member.display_name}의 최신 어록",
+                description="\n\n".join(lines),
+                color=self.bot.embed_color,
+            )
+            pages.append((quote_embed, None))
 
         if len(pages) == 1:
-            pages.append((None, f"**{member.display_name}의 최신 어록**\n저장된 어록이 없어요."))
+            pages.append((discord.Embed(
+                title=f"{member.display_name}의 최신 어록",
+                description="저장된 어록이 없어요.",
+                color=self.bot.embed_color,
+            ), None))
 
         set_command_footers([page[0] for page in pages if page[0] is not None], ctx.author)
         view = UserInfoView(pages, ctx.author.id)
