@@ -2,19 +2,22 @@
 
 from __future__ import annotations
 
+import logging
+
 import discord
 from discord.ext import commands
 
-MESSAGES_PER_CHANNEL = 1_000
 QUOTES_PER_PAGE = 10
+QUOTES_PER_USER = 100
+log = logging.getLogger("frenchtoast.user_info")
 
 
-def _quote_text(message: discord.Message, limit: int = 180) -> str:
-    text = " ".join((message.content or "").split())
+def _quote_text(content: str, attachment_name: str | None, has_embed: bool, limit: int = 180) -> str:
+    text = " ".join((content or "").split())
     if not text:
-        if message.attachments:
-            text = f"첨부 파일: {message.attachments[0].filename}"
-        elif message.embeds:
+        if attachment_name:
+            text = f"첨부 파일: {attachment_name}"
+        elif has_embed:
             text = "임베드 메시지"
         else:
             text = "내용 없는 메시지"
@@ -85,28 +88,15 @@ class UserInfo(commands.Cog):
         profile.set_thumbnail(url=member.display_avatar.url)
         profile.set_footer(text=ctx.author.display_name, icon_url=ctx.author.display_avatar.url)
 
-        quotes: list[tuple[int, discord.Message]] = []
-        scanned_channels = 0
-        for channel in guild.text_channels:
-            perms = channel.permissions_for(guild.me)
-            if not (perms.view_channel and perms.read_message_history):
-                continue
-            scanned_channels += 1
-            try:
-                async for message in channel.history(limit=MESSAGES_PER_CHANNEL):
-                    if message.author.id != member.id:
-                        continue
-                    count = sum(
-                        reaction.count
-                        for reaction in message.reactions
-                        if str(reaction.emoji) == "📌"
-                    )
-                    if count >= 2:
-                        quotes.append((count, message))
-            except (discord.Forbidden, discord.HTTPException):
-                continue
+        # Quotes are indexed as reactions arrive, so this lookup is quick.
+        response = await ctx.reply(embed=profile, mention_author=False)
 
-        quotes.sort(key=lambda item: (-item[0], item[1].created_at))
+        try:
+            quotes = await self.bot.storage.get_quotes(guild.id, member.id, QUOTES_PER_USER)
+        except Exception:
+            log.exception("어록 조회 실패 guild=%s member=%s", guild.id, member.id)
+            await response.edit(content="⚠️ 어록 저장소에 연결할 수 없어 정보를 불러오지 못했어요.", embed=profile)
+            return
         pages = [profile]
         for start in range(0, len(quotes), QUOTES_PER_PAGE):
             batch = quotes[start : start + QUOTES_PER_PAGE]
@@ -114,10 +104,13 @@ class UserInfo(commands.Cog):
                 title=f"{member.display_name}의 최신 어록",
                 color=self.bot.embed_color,
             )
-            for count, message in batch:
+            for quote in batch:
+                jump_url = (
+                    f"https://discord.com/channels/{guild.id}/{quote['channel_id']}/{quote['message_id']}"
+                )
                 embed.add_field(
-                    name=f"📌 {count} · [메시지 바로가기]({message.jump_url})",
-                    value=_quote_text(message),
+                    name=f"📌 {quote['reaction_count']} · [메시지 바로가기]({jump_url})",
+                    value=_quote_text(quote.get("content", ""), quote.get("attachment_name"), quote.get("has_embed", False)),
                     inline=False,
                 )
             embed.set_footer(text=f"{ctx.author.display_name} · 어록 {start + 1}–{start + len(batch)}개")
@@ -126,15 +119,14 @@ class UserInfo(commands.Cog):
         if len(pages) == 1:
             empty = discord.Embed(
                 title=f"{member.display_name}의 최신 어록",
-                description=("📌 반응 2개 이상을 받은 메시지가 없어요." if scanned_channels else
-                             "메시지 기록을 읽을 수 있는 채널이 없어 어록을 확인하지 못했어요."),
+                description="저장된 어록이 없어요. 📌 반응 2개 이상을 받은 새 메시지부터 자동으로 모아요.",
                 color=self.bot.embed_color,
             )
             empty.set_footer(text=f"{ctx.author.display_name} · 어록 1/1")
             pages.append(empty)
 
         view = UserInfoView(pages, ctx.author.id)
-        response = await ctx.reply(embed=pages[0], view=view, mention_author=False)
+        await response.edit(embed=pages[0], view=view)
         view.message = response
 
         if ctx.channel.permissions_for(guild.me).manage_messages:
@@ -142,6 +134,54 @@ class UserInfo(commands.Cog):
                 await ctx.message.delete()
             except discord.HTTPException:
                 pass
+
+    async def _sync_quote(self, guild_id: int, channel_id: int, message_id: int) -> None:
+        try:
+            channel = self.bot.get_channel(channel_id)
+            if channel is None:
+                channel = await self.bot.fetch_channel(channel_id)
+            message = await channel.fetch_message(message_id)
+            pin_count = sum(r.count for r in message.reactions if str(r.emoji) == "📌")
+            if pin_count < 2:
+                await self.bot.storage.delete_quote(message_id)
+                return
+            await self.bot.storage.save_quote({
+                "message_id": message.id,
+                "guild_id": guild_id,
+                "channel_id": channel_id,
+                "author_id": message.author.id,
+                "content": message.content or "",
+                "attachment_name": message.attachments[0].filename if message.attachments else None,
+                "has_embed": bool(message.embeds),
+                "reaction_count": pin_count,
+                "created_at": message.created_at.isoformat(),
+            })
+        except discord.NotFound:
+            await self.bot.storage.delete_quote(message_id)
+        except (discord.Forbidden, discord.HTTPException):
+            log.warning("어록 메시지 조회 실패 guild=%s channel=%s message=%s", guild_id, channel_id, message_id)
+        except Exception:
+            log.exception("어록 저장 실패 guild=%s channel=%s message=%s", guild_id, channel_id, message_id)
+
+    @commands.Cog.listener()
+    async def on_raw_reaction_add(self, payload: discord.RawReactionActionEvent) -> None:
+        if payload.guild_id and str(payload.emoji) == "📌":
+            await self._sync_quote(payload.guild_id, payload.channel_id, payload.message_id)
+
+    @commands.Cog.listener()
+    async def on_raw_reaction_remove(self, payload: discord.RawReactionActionEvent) -> None:
+        if payload.guild_id and str(payload.emoji) == "📌":
+            await self._sync_quote(payload.guild_id, payload.channel_id, payload.message_id)
+
+    @commands.Cog.listener()
+    async def on_raw_message_delete(self, payload: discord.RawMessageDeleteEvent) -> None:
+        if payload.guild_id:
+            await self.bot.storage.delete_quote(payload.message_id)
+
+    @commands.Cog.listener()
+    async def on_raw_bulk_message_delete(self, payload: discord.RawBulkMessageDeleteEvent) -> None:
+        for message_id in payload.message_ids:
+            await self.bot.storage.delete_quote(message_id)
 
 
 async def setup(bot: commands.Bot) -> None:

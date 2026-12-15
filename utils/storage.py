@@ -26,6 +26,15 @@ class GuildStorage:
     async def update(self, guild_id: int, **fields: Any) -> None:
         raise NotImplementedError
 
+    async def save_quote(self, quote: dict[str, Any]) -> None:
+        raise NotImplementedError
+
+    async def delete_quote(self, message_id: int) -> None:
+        raise NotImplementedError
+
+    async def get_quotes(self, guild_id: int, author_id: int, limit: int = 100) -> list[dict[str, Any]]:
+        raise NotImplementedError
+
     async def close(self) -> None:
         pass
 
@@ -39,6 +48,11 @@ class JsonStorage(GuildStorage):
             self._data: dict[str, dict[str, Any]] = json.loads(self.path.read_text("utf-8"))
         except (FileNotFoundError, json.JSONDecodeError):
             self._data = {}
+        self._quotes_path = self.path.with_name("quotes.json")
+        try:
+            self._quotes: dict[str, dict[str, Any]] = json.loads(self._quotes_path.read_text("utf-8"))
+        except (FileNotFoundError, json.JSONDecodeError):
+            self._quotes = {}
 
     async def get(self, guild_id: int) -> dict[str, Any]:
         return dict(self._data.get(str(guild_id), {}))
@@ -50,6 +64,29 @@ class JsonStorage(GuildStorage):
             tmp.write_text(json.dumps(self._data, ensure_ascii=False, indent=2), "utf-8")
             tmp.replace(self.path)
 
+    async def save_quote(self, quote: dict[str, Any]) -> None:
+        async with self._lock:
+            self._quotes[str(quote["message_id"])] = quote
+            tmp = self._quotes_path.with_suffix(".tmp")
+            tmp.write_text(json.dumps(self._quotes, ensure_ascii=False, indent=2), "utf-8")
+            tmp.replace(self._quotes_path)
+
+    async def delete_quote(self, message_id: int) -> None:
+        async with self._lock:
+            self._quotes.pop(str(message_id), None)
+            tmp = self._quotes_path.with_suffix(".tmp")
+            tmp.write_text(json.dumps(self._quotes, ensure_ascii=False, indent=2), "utf-8")
+            tmp.replace(self._quotes_path)
+
+    async def get_quotes(self, guild_id: int, author_id: int, limit: int = 100) -> list[dict[str, Any]]:
+        quotes = [
+            dict(quote)
+            for quote in self._quotes.values()
+            if quote["guild_id"] == guild_id and quote["author_id"] == author_id and quote["reaction_count"] >= 2
+        ]
+        quotes.sort(key=lambda quote: (-quote["reaction_count"], quote["created_at"]))
+        return quotes[:limit]
+
 
 class MongoStorage(GuildStorage):
     def __init__(self, uri: str, db_name: str = "frenchtoast") -> None:
@@ -57,6 +94,7 @@ class MongoStorage(GuildStorage):
 
         self._client = AsyncIOMotorClient(uri, serverSelectionTimeoutMS=8000)
         self._col = self._client[db_name]["guilds"]
+        self._quotes = self._client[db_name]["quotes"]
 
     async def get(self, guild_id: int) -> dict[str, Any]:
         doc = await self._col.find_one({"_id": guild_id}) or {}
@@ -65,6 +103,26 @@ class MongoStorage(GuildStorage):
 
     async def update(self, guild_id: int, **fields: Any) -> None:
         await self._col.update_one({"_id": guild_id}, {"$set": fields}, upsert=True)
+
+    async def save_quote(self, quote: dict[str, Any]) -> None:
+        message_id = quote["message_id"]
+        await self._quotes.update_one(
+            {"_id": message_id},
+            {"$set": {key: value for key, value in quote.items() if key != "message_id"}},
+            upsert=True,
+        )
+
+    async def delete_quote(self, message_id: int) -> None:
+        await self._quotes.delete_one({"_id": message_id})
+
+    async def get_quotes(self, guild_id: int, author_id: int, limit: int = 100) -> list[dict[str, Any]]:
+        cursor = self._quotes.find({"guild_id": guild_id, "author_id": author_id, "reaction_count": {"$gte": 2}})
+        cursor = cursor.sort([("reaction_count", -1), ("created_at", 1)]).limit(limit)
+        quotes = []
+        async for quote in cursor:
+            quote["message_id"] = quote.pop("_id")
+            quotes.append(quote)
+        return quotes
 
     async def close(self) -> None:
         self._client.close()
