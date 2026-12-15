@@ -27,7 +27,7 @@ def _quote_text(content: str, attachment_name: str | None, has_embed: bool, limi
 
 
 class UserInfoView(discord.ui.View):
-    def __init__(self, pages: list[discord.Embed], owner_id: int) -> None:
+    def __init__(self, pages: list[tuple[discord.Embed | None, str | None]], owner_id: int) -> None:
         super().__init__(timeout=180)
         self.pages = pages
         self.owner_id = owner_id
@@ -57,7 +57,7 @@ class UserInfoView(discord.ui.View):
     async def previous(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
         self.page -= 1
         self._sync()
-        await interaction.response.edit_message(embed=self.pages[self.page], view=self)
+        await interaction.response.edit_message(embed=self.pages[self.page][0], content=self.pages[self.page][1], view=self)
 
     @discord.ui.button(label="1/1", style=discord.ButtonStyle.secondary, disabled=True)
     async def page_count(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
@@ -67,7 +67,7 @@ class UserInfoView(discord.ui.View):
     async def next(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
         self.page += 1
         self._sync()
-        await interaction.response.edit_message(embed=self.pages[self.page], view=self)
+        await interaction.response.edit_message(embed=self.pages[self.page][0], content=self.pages[self.page][1], view=self)
 
 
 class UserInfo(commands.Cog):
@@ -83,7 +83,7 @@ class UserInfo(commands.Cog):
         member = member or ctx.author
 
         profile = discord.Embed(title=f"{member.display_name}의 정보", color=self.bot.embed_color)
-        profile.add_field(name="닉네임", value=member.nick or "설정되지 않음", inline=False)
+        profile.add_field(name="닉네임", value=member.nick or f"{member.name}", inline=False)
         profile.add_field(name="계정 생성일", value=discord.utils.format_dt(member.created_at, "F"), inline=False)
         if member.joined_at:
             profile.add_field(name="서버 참가일", value=discord.utils.format_dt(member.joined_at, "F"), inline=False)
@@ -100,42 +100,29 @@ class UserInfo(commands.Cog):
             log.exception("어록 조회 실패 guild=%s member=%s", guild.id, member.id)
             await response.edit(content="⚠️ 어록 저장소에 연결할 수 없어 정보를 불러오지 못했어요.", embed=profile)
             return
-        pages = [profile]
+        pages: list[tuple[discord.Embed | None, str | None]] = [(profile, None)]
         for start in range(0, len(quotes), QUOTES_PER_PAGE):
             batch = quotes[start : start + QUOTES_PER_PAGE]
-            embed = discord.Embed(
-                title=f"{member.display_name}의 최신 어록",
-                color=self.bot.embed_color,
-            )
+            lines = [f"**{member.display_name}의 최신 어록**"]
             for quote in batch:
                 jump_url = (
                     f"https://discord.com/channels/{guild.id}/{quote['channel_id']}/{quote['message_id']}"
                 )
-                linked_count = f"📌 [{quote['reaction_count']}]({jump_url}) · "
                 message_text = _quote_text(
                     quote.get("content", ""),
                     quote.get("attachment_name"),
                     quote.get("has_embed", False),
-                    limit=max(1, 256 - len(linked_count)),
+                    limit=180,
                 )
-                embed.add_field(
-                    name=linked_count + message_text,
-                    value="\u200b",
-                    inline=False,
-                )
-            pages.append(embed)
+                lines.append(f"📌 {quote['reaction_count']} · {message_text} | {jump_url}")
+            pages.append((None, "\n".join(lines)))
 
         if len(pages) == 1:
-            empty = discord.Embed(
-                title=f"{member.display_name}의 최신 어록",
-                description="저장된 어록이 없어요. 📌 반응 2개 이상을 받은 새 메시지부터 자동으로 모아요.",
-                color=self.bot.embed_color,
-            )
-            pages.append(empty)
+            pages.append((None, f"**{member.display_name}의 최신 어록**\n저장된 어록이 없어요."))
 
-        set_command_footers(pages, ctx.author)
+        set_command_footers([page[0] for page in pages if page[0] is not None], ctx.author)
         view = UserInfoView(pages, ctx.author.id)
-        await response.edit(embed=pages[0], view=view)
+        await response.edit(embed=pages[0][0], content=pages[0][1], view=view)
         view.message = response
 
     async def _sync_quote(self, guild_id: int, channel_id: int, message_id: int) -> None:
