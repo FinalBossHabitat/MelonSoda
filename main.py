@@ -49,7 +49,7 @@ class FrenchToast(commands.Bot):
 
     async def setup_hook(self) -> None:
         self._web_runner = await start_web_server(self)
-        for ext in ("cogs.welcome", "cogs.gif", "cogs.general", "cogs.games", "cogs.music", "cogs.tts", "cogs.moderation", "cogs.pins", "cogs.logging_cog", "cogs.hanyeong", "cogs.rolemenu"):
+        for ext in ("cogs.welcome", "cogs.gif", "cogs.user_info", "cogs.general", "cogs.games", "cogs.music", "cogs.tts", "cogs.moderation", "cogs.logging_cog", "cogs.hanyeong", "cogs.rolemenu"):
             await self.load_extension(ext)
             log.info("확장 로드: %s", ext)
         synced = await self.tree.sync()
