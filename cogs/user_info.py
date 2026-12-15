@@ -5,7 +5,7 @@ from __future__ import annotations
 import discord
 from discord.ext import commands
 
-MESSAGES_PER_CHANNEL = 10_000
+MESSAGES_PER_CHANNEL = 1_000
 QUOTES_PER_PAGE = 10
 
 
@@ -111,7 +111,7 @@ class UserInfo(commands.Cog):
         for start in range(0, len(quotes), QUOTES_PER_PAGE):
             batch = quotes[start : start + QUOTES_PER_PAGE]
             embed = discord.Embed(
-                title=f"{member.display_name}의 어록",
+                title=f"{member.display_name}의 최신 어록",
                 color=self.bot.embed_color,
             )
             for count, message in batch:
@@ -125,7 +125,7 @@ class UserInfo(commands.Cog):
 
         if len(pages) == 1:
             empty = discord.Embed(
-                title=f"{member.display_name}의 어록",
+                title=f"{member.display_name}의 최신 어록",
                 description=("📌 반응 2개 이상을 받은 메시지가 없어요." if scanned_channels else
                              "메시지 기록을 읽을 수 있는 채널이 없어 어록을 확인하지 못했어요."),
                 color=self.bot.embed_color,
