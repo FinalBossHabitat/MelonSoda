@@ -25,16 +25,17 @@ MAX_RATE = 100
 DEFAULT_VOICE = "ko-KR-SunHiNeural"
 DEFAULT_VOICE_LABEL = "선희"
 CUSTOM_EMOJI_RE = re.compile(r"<a?:([A-Za-z0-9_]+):\d+>")
+MAX_QUEUED_TTS_CHUNKS = 8
 
 
 class _StreamingPCMAudio(discord.FFmpegPCMAudio):
     """Decode incrementally supplied MP3 bytes from FFmpeg's stdin pipe."""
 
     def __init__(self) -> None:
-        self._chunks: queue.Queue[bytes | None] = queue.Queue()
+        # Bound compressed audio held in memory if Edge TTS outpaces FFmpeg.
+        self._chunks: queue.Queue[bytes | None] = queue.Queue(maxsize=MAX_QUEUED_TTS_CHUNKS)
         self._input = _QueuedMP3Input(self._chunks)
         self._input_finished = threading.Event()
-        self._state_lock = threading.Lock()
         self._cleanup_lock = threading.Lock()
         self._cleaned = False
         super().__init__(self._input, before_options="-nostdin -loglevel error", pipe=True)
@@ -43,22 +44,41 @@ class _StreamingPCMAudio(discord.FFmpegPCMAudio):
             raise RuntimeError("FFmpeg 입력 파이프를 열지 못했어요.")
 
     def write(self, data: bytes) -> None:
-        with self._state_lock:
-            if not self._input_finished.is_set():
-                self._chunks.put(data)
+        # Called off the event loop; timed puts let cleanup interrupt a blocked
+        # producer instead of leaving a thread behind after cancellation.
+        while not self._input_finished.is_set():
+            try:
+                self._chunks.put(data, timeout=0.1)
+                return
+            except queue.Full:
+                continue
 
     def finish_input(self) -> None:
-        with self._state_lock:
-            if not self._input_finished.is_set():
-                self._input_finished.set()
-                self._chunks.put(None)
+        if self._input_finished.is_set():
+            return
+        self._input_finished.set()
+        # Preserve queued audio on normal completion, then close FFmpeg stdin.
+        self._chunks.put(None)
+
+    def _abort_input(self) -> None:
+        self._input_finished.set()
+        # On cancellation/error, discard pending audio and wake the reader.
+        while True:
+            try:
+                self._chunks.get_nowait()
+            except queue.Empty:
+                break
+        try:
+            self._chunks.put_nowait(None)
+        except queue.Full:
+            pass
 
     def cleanup(self) -> None:
         with self._cleanup_lock:
             if self._cleaned:
                 return
             self._cleaned = True
-            self.finish_input()
+            self._abort_input()
             super().cleanup()
 
 
@@ -80,7 +100,8 @@ class TextToSpeech(commands.Cog):
         self._user_cache: dict[int, dict[str, dict[str, object]]] = {}
         self._locks: dict[int, asyncio.Lock] = {}
         # Avoid overwhelming the TTS endpoint across guilds.
-        self._synthesis_semaphore = asyncio.Semaphore(3)
+        # The Render free instance has a 512 MB memory limit.
+        self._synthesis_semaphore = asyncio.Semaphore(1)
         self._tasks: set[asyncio.Task] = set()
         self._guild_locks: dict[int, asyncio.Lock] = {}
         self._active_layers: dict[int, MixerLayer] = {}
@@ -375,12 +396,12 @@ class TextToSpeech(commands.Cog):
                             self._active_layers[message.guild.id] = layer
                             if not player.voice.is_playing() and not player.voice.is_paused():
                                 player.voice.play(player.mixer)
-                        source.write(chunk["data"])
+                        await asyncio.to_thread(source.write, chunk["data"])
                         total_bytes += len(chunk["data"])
                 if source is None:
                     log.warning("Edge TTS가 오디오를 반환하지 않았어요 guild=%s", message.guild.id)
                     return
-                source.finish_input()
+                await asyncio.to_thread(source.finish_input)
                 await layer.finished.wait()
                 if self._active_layers.get(message.guild.id) is layer:
                     self._active_layers.pop(message.guild.id, None)
@@ -410,6 +431,9 @@ class TextToSpeech(commands.Cog):
                 exc_info=log.isEnabledFor(logging.DEBUG),
             )
         finally:
+            layer = locals().get("layer")
+            if layer is not None and isinstance(player.mixer, AudioMixer):
+                player.mixer.remove(layer)
             if self._active_layers.get(guild_id) is locals().get("layer"):
                 self._active_layers.pop(guild_id, None)
             if self._active_tasks.get(guild_id) is asyncio.current_task():
