@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import discord
 from discord.ext import commands
+from utils.command_embed import delete_command, set_command_footer
 
 PLACEHOLDER_HELP = (
     "`{user}` 멘션 · `{name}` 닉네임 · `{username}` 아이디 · "
@@ -75,8 +76,9 @@ class Welcome(commands.Cog):
         )
         embed.add_field(name="채널", value=channel.mention, inline=False)
         embed.add_field(name="미리보기", value=preview[:1024], inline=False)
-        embed.set_footer(text=f"사용 가능한 치환자: {{user}} {{name}} {{username}} {{server}} {{count}}")
-        await ctx.reply(embed=embed, mention_author=False)
+        set_command_footer(embed, ctx.author)
+        await ctx.send(embed=embed)
+        await delete_command(ctx)
 
     # ---------- 이벤트 ----------
 
@@ -149,7 +151,9 @@ class Welcome(commands.Cog):
                 inline=False,
             )
         embed.add_field(name="치환자", value=PLACEHOLDER_HELP, inline=False)
-        await ctx.reply(embed=embed, mention_author=False)
+        set_command_footer(embed, ctx.author)
+        await ctx.send(embed=embed)
+        await delete_command(ctx)
 
 
 async def setup(bot: commands.Bot) -> None:

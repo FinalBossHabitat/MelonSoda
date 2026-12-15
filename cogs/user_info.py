@@ -6,6 +6,7 @@ import logging
 
 import discord
 from discord.ext import commands
+from utils.command_embed import delete_command, set_command_footers
 
 QUOTES_PER_PAGE = 10
 QUOTES_PER_USER = 100
@@ -76,20 +77,22 @@ class UserInfo(commands.Cog):
     @commands.command(name="유저", aliases=["사용자"])
     @commands.guild_only()
     @commands.cooldown(1, 30, commands.BucketType.user)
-    async def user_info(self, ctx: commands.Context, *, member: discord.Member) -> None:
+    async def user_info(self, ctx: commands.Context, *, member: discord.Member | None = None) -> None:
         guild = ctx.guild
         assert guild is not None
+        member = member or ctx.author
 
         profile = discord.Embed(title=f"{member.display_name}의 정보", color=self.bot.embed_color)
-        profile.add_field(name="닉네임", value=member.display_name, inline=False)
+        profile.add_field(name="닉네임", value=member.nick or "설정되지 않음", inline=False)
         profile.add_field(name="계정 생성일", value=discord.utils.format_dt(member.created_at, "F"), inline=False)
         if member.joined_at:
             profile.add_field(name="서버 참가일", value=discord.utils.format_dt(member.joined_at, "F"), inline=False)
         profile.set_thumbnail(url=member.display_avatar.url)
-        profile.set_footer(text=ctx.author.display_name, icon_url=ctx.author.display_avatar.url)
+        set_command_footers([profile], ctx.author)
 
         # Quotes are indexed as reactions arrive, so this lookup is quick.
-        response = await ctx.reply(embed=profile, mention_author=False)
+        response = await ctx.send(embed=profile)
+        await delete_command(ctx)
 
         try:
             quotes = await self.bot.storage.get_quotes(guild.id, member.id, QUOTES_PER_USER)
@@ -108,12 +111,18 @@ class UserInfo(commands.Cog):
                 jump_url = (
                     f"https://discord.com/channels/{guild.id}/{quote['channel_id']}/{quote['message_id']}"
                 )
+                linked_count = f"📌 [{quote['reaction_count']}]({jump_url}) · "
+                message_text = _quote_text(
+                    quote.get("content", ""),
+                    quote.get("attachment_name"),
+                    quote.get("has_embed", False),
+                    limit=max(1, 256 - len(linked_count)),
+                )
                 embed.add_field(
-                    name=f"📌 {quote['reaction_count']} · [메시지 바로가기]({jump_url})",
-                    value=_quote_text(quote.get("content", ""), quote.get("attachment_name"), quote.get("has_embed", False)),
+                    name=linked_count + message_text,
+                    value="\u200b",
                     inline=False,
                 )
-            embed.set_footer(text=f"{ctx.author.display_name} · 어록 {start + 1}–{start + len(batch)}개")
             pages.append(embed)
 
         if len(pages) == 1:
@@ -122,18 +131,12 @@ class UserInfo(commands.Cog):
                 description="저장된 어록이 없어요. 📌 반응 2개 이상을 받은 새 메시지부터 자동으로 모아요.",
                 color=self.bot.embed_color,
             )
-            empty.set_footer(text=f"{ctx.author.display_name} · 어록 1/1")
             pages.append(empty)
 
+        set_command_footers(pages, ctx.author)
         view = UserInfoView(pages, ctx.author.id)
         await response.edit(embed=pages[0], view=view)
         view.message = response
-
-        if ctx.channel.permissions_for(guild.me).manage_messages:
-            try:
-                await ctx.message.delete()
-            except discord.HTTPException:
-                pass
 
     async def _sync_quote(self, guild_id: int, channel_id: int, message_id: int) -> None:
         try:

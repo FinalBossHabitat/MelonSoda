@@ -9,6 +9,7 @@ import re
 import aiohttp
 import discord
 from discord.ext import commands
+from utils.command_embed import delete_command, set_command_footer
 from PIL import Image, ImageSequence, UnidentifiedImageError
 
 MAX_DOWNLOAD = 25 * 1024 * 1024        # 원본 최대 25MB
@@ -202,18 +203,12 @@ class Gif(commands.Cog):
         author = ctx.author
         embed = discord.Embed(description=caption or None, color=self.bot.embed_color)
         embed.set_image(url="attachment://frenchtoast.gif")
-        # 푸터는 이미지 아래에 표시됨 → 프로필 사진 + 닉네임
-        embed.set_footer(text=author.display_name, icon_url=author.display_avatar.url)
+        set_command_footer(embed, author)
 
         file = discord.File(io.BytesIO(gif_bytes), filename="frenchtoast.gif")
         await ctx.send(embed=embed, file=file)
 
-        # 원본 명령 메시지 정리 (메시지 관리 권한이 있을 때만)
-        if ctx.guild and ctx.channel.permissions_for(ctx.guild.me).manage_messages:
-            try:
-                await ctx.message.delete()
-            except discord.HTTPException:
-                pass
+        await delete_command(ctx)
 
     @commands.command(name="거울", aliases=["mirror"])
     @commands.cooldown(1, 5, commands.BucketType.user)

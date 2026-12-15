@@ -16,6 +16,7 @@ import discord
 import yt_dlp
 from yt_dlp.networking.impersonate import ImpersonateTarget
 from discord.ext import commands
+from utils.command_embed import delete_command, set_command_footer
 from cogs.audio_mixer import AudioMixer, MixerLayer
 
 log = logging.getLogger(__name__)
@@ -581,8 +582,9 @@ class Music(commands.Cog):
         if remaining > 0:
             lines.append(f"외 {remaining}곡")
         embed = discord.Embed(title="🎶 재생 목록", description="\n".join(lines), color=self.bot.embed_color)
-        embed.set_footer(text=f"대기 {len(player.queue)}곡 · 반복 {player.repeat}")
-        await ctx.reply(embed=embed, mention_author=False)
+        set_command_footer(embed, ctx.author)
+        await ctx.send(embed=embed)
+        await delete_command(ctx)
 
     @commands.command(name="퇴장", aliases=["stop"])
     @commands.guild_only()

@@ -10,6 +10,7 @@ from typing import Literal, Optional
 
 import discord
 from discord.ext import commands
+from utils.command_embed import delete_command, set_command_footer
 
 PREFIX_ID = "ft_rolemenu"
 CLEAR_VALUE = "__clear__"
@@ -69,6 +70,7 @@ class RoleMenu(commands.Cog):
             "아래 역할 중 한 개만 사용할 수 있어요" if single else "아래 역할을 여러 개 고를 수 있어요"
         )
         embed = discord.Embed(title=title or "역할 메뉴", description=desc, color=discord.Color.gold())
+        set_command_footer(embed, ctx.author)
         for role in roles:
             embed.add_field(name=role.name, value=role.mention, inline=True)
 
@@ -86,11 +88,7 @@ class RoleMenu(commands.Cog):
         view.add_item(select)
         await ctx.send(embed=embed, view=view, allowed_mentions=discord.AllowedMentions.none())
 
-        if ctx.channel.permissions_for(me).manage_messages:
-            try:
-                await ctx.message.delete()
-            except discord.HTTPException:
-                pass
+        await delete_command(ctx)
 
     # ---------- 선택 처리 (재시작 후에도 동작) ----------
 

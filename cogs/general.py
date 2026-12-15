@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import discord
 from discord.ext import commands
+from utils.command_embed import delete_command, set_command_footers
 
 
 class HelpView(discord.ui.View):
@@ -83,8 +84,10 @@ class General(commands.Cog):
             ]),
         ]
         view = HelpView(pages, ctx.author.id)
-        message = await ctx.reply(embed=pages[0], view=view, mention_author=False)
+        set_command_footers(pages, ctx.author)
+        message = await ctx.send(embed=pages[0], view=view)
         view.help_message = message
+        await delete_command(ctx)
 
     def _help_page(self, prefix: str, title: str, fields: list[tuple[str, str]]) -> discord.Embed:
         embed = discord.Embed(

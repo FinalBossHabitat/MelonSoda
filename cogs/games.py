@@ -11,6 +11,7 @@ from pathlib import Path
 
 import discord
 from discord.ext import commands
+from utils.command_embed import delete_command, set_command_footer
 
 DATA_DIR = Path(__file__).resolve().parent.parent / "data"
 ZERO_WIDTH_SPACE = "\u200b"
@@ -690,17 +691,14 @@ class Games(commands.Cog):
             f"입력 길이: · 시작 시간: <t:{int(time.time())}:R>\n"
             "정확도: "
         )
-        embed.set_author(name=ctx.author.display_name, icon_url=ctx.author.display_avatar.url)
+        set_command_footer(embed, ctx.author)
 
         prompt_message = await ctx.send(embed=embed)
         self.typing_games[ctx.author.id] = {
             "channel": ctx.channel.id, "sentence": sentence,
             "started": time.monotonic(), "message": prompt_message,
         }
-        try:
-            await ctx.message.delete()
-        except discord.HTTPException:
-            pass
+        await delete_command(ctx)
 
     @commands.command(name="타자취소")
     async def cancel_typing(self, ctx: commands.Context) -> None:
@@ -734,6 +732,7 @@ class Games(commands.Cog):
                 f"정확도: **{accuracy:.2f}%**"
             )
             embed.set_author(name=message.author.display_name, icon_url=message.author.display_avatar.url)
+            set_command_footer(embed, message.author)
             try:
                 await message.delete()
             except discord.HTTPException:
