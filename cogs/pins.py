@@ -17,7 +17,10 @@ def _message_label(message: discord.Message) -> str:
     else:
         text = "내용 없는 메시지"
     author = discord.utils.escape_markdown(message.author.display_name)
-    return f"• [{discord.utils.escape_markdown(text)}]({message.jump_url}) — {author}"
+    # Keep message content outside the link label. Custom emoji markup such as
+    # <:zara:...> can confuse Discord's Markdown link parser when nested there.
+    label = discord.utils.escape_markdown(text)
+    return f"• [메시지 바로가기]({message.jump_url}) — {label} · {author}"
 
 
 def _chunks(lines: list[str], limit: int = 1850) -> list[str]:
@@ -53,11 +56,17 @@ class PinArchiveView(discord.ui.View):
             except discord.HTTPException:
                 pass
 
-    @discord.ui.button(label="전부 모으고 고정 해제", style=discord.ButtonStyle.danger)
-    async def confirm(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
+    @discord.ui.button(label="모으기만", style=discord.ButtonStyle.primary)
+    async def archive_only(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
         self.stop()
         await interaction.response.edit_message(content="⏳ 고정 메시지를 모으고 있어요…", view=None)
-        await self.cog.archive(self.ctx)
+        await self.cog.archive(self.ctx, unpin=False)
+
+    @discord.ui.button(label="모으고 기존 고정 해제", style=discord.ButtonStyle.danger)
+    async def archive_and_unpin(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
+        self.stop()
+        await interaction.response.edit_message(content="⏳ 고정 메시지를 모으고 있어요…", view=None)
+        await self.cog.archive(self.ctx, unpin=True)
 
     @discord.ui.button(label="취소", style=discord.ButtonStyle.secondary)
     async def cancel(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
@@ -80,12 +89,12 @@ class Pins(commands.Cog):
             return
         view = PinArchiveView(self, ctx)
         view.message = await ctx.reply(
-            "현재 채널의 고정 메시지를 전부 링크 목록으로 모은 뒤 고정을 해제할까요?",
+            "고정 메시지 링크 모음을 보낼 방법을 선택하세요.",
             view=view,
             mention_author=False,
         )
 
-    async def archive(self, ctx: commands.Context) -> None:
+    async def archive(self, ctx: commands.Context, *, unpin: bool) -> None:
         try:
             pins = await ctx.channel.pins()
             if not pins:
@@ -95,7 +104,15 @@ class Pins(commands.Cog):
             lines = [_message_label(message) for message in pins]
             # 모든 목록 메시지를 먼저 게시한다. 게시가 실패하면 원본 고정은 유지된다.
             for chunk in _chunks(lines):
-                await ctx.send(chunk, allowed_mentions=discord.AllowedMentions.none())
+                await ctx.send(
+                    chunk,
+                    allowed_mentions=discord.AllowedMentions.none(),
+                    suppress_embeds=True,
+                )
+
+            if not unpin:
+                await ctx.send("✅ 링크 모음을 게시했어요. 기존 고정 메시지는 그대로 유지했어요.")
+                return
 
             failed: list[str] = []
             for message in pins:
