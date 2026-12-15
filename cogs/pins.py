@@ -71,7 +71,7 @@ class Pins(commands.Cog):
 
     @commands.command(name="고정압축", aliases=["고정모음"])
     @commands.guild_only()
-    @commands.has_guild_permissions(manage_guild=True)
+    @commands.has_guild_permissions(manage_messages=True)
     @commands.bot_has_guild_permissions(manage_messages=True, send_messages=True, read_message_history=True)
     async def pin_archive(self, ctx: commands.Context) -> None:
         pins = await ctx.channel.pins()
