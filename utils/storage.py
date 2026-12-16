@@ -16,7 +16,7 @@ import os
 from pathlib import Path
 from typing import Any
 
-log = logging.getLogger("frenchtoast.storage")
+log = logging.getLogger("melonsoda.storage")
 
 
 class GuildStorage:

@@ -202,10 +202,10 @@ class Gif(commands.Cog):
 
         author = ctx.author
         embed = discord.Embed(description=caption or None, color=self.bot.embed_color)
-        embed.set_image(url="attachment://frenchtoast.gif")
+        embed.set_image(url="attachment://melonsoda.gif")
         set_command_footer(embed, author)
 
-        file = discord.File(io.BytesIO(gif_bytes), filename="frenchtoast.gif")
+        file = discord.File(io.BytesIO(gif_bytes), filename="melonsoda.gif")
         await ctx.send(embed=embed, file=file)
 
         await delete_command(ctx)
@@ -235,7 +235,7 @@ class Gif(commands.Cog):
             except ConvertError as e:
                 await ctx.reply(f"❌ {e}", mention_author=False)
                 return
-        await ctx.send(file=discord.File(io.BytesIO(png_bytes), filename="frenchtoast-mirror.png"))
+        await ctx.send(file=discord.File(io.BytesIO(png_bytes), filename="melonsoda-mirror.png"))
 
 
 async def setup(bot: commands.Bot) -> None:

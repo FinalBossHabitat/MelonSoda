@@ -5,9 +5,9 @@ from __future__ import annotations
 import discord
 from discord.ext import commands
 
-COLOR_SEND = discord.Color.blurple()
-COLOR_EDIT = discord.Color.gold()
-COLOR_DELETE = discord.Color.red()
+COLOR_SEND = 0x7ED6A5
+COLOR_EDIT = 0x7ED6A5
+COLOR_DELETE = 0x7ED6A5
 
 
 def _clip(text: str | None, limit: int = 1024) -> str:

@@ -10,7 +10,7 @@ from utils.command_embed import delete_command, set_command_footers
 
 QUOTES_PER_PAGE = 10
 QUOTES_PER_USER = 100
-log = logging.getLogger("frenchtoast.user_info")
+log = logging.getLogger("melonsoda.user_info")
 
 
 def _quote_text(content: str, attachment_name: str | None, has_embed: bool, limit: int = 180) -> str:

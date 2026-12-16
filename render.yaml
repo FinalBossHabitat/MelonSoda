@@ -1,6 +1,6 @@
 services:
   - type: web
-    name: frenchtoast
+    name: melonsoda
     runtime: docker
     plan: free
     dockerfilePath: ./Dockerfile

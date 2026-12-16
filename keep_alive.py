@@ -12,12 +12,12 @@ import os
 
 from aiohttp import web
 
-log = logging.getLogger("frenchtoast.web")
+log = logging.getLogger("melonsoda.web")
 
 
 async def start_web_server(bot) -> web.AppRunner:
     async def index(_: web.Request) -> web.Response:
-        return web.Response(text="FrenchToast is alive 🍞")
+        return web.Response(text="MelonSoda is alive 🍈🥤")
 
     async def health(_: web.Request) -> web.Response:
         ready = bot.is_ready()

@@ -16,7 +16,7 @@ from utils.command_embed import delete_command, set_command_footer
 DATA_DIR = Path(__file__).resolve().parent.parent / "data"
 ZERO_WIDTH_SPACE = "\u200b"
 WORD_GAME_TIMEOUT = 3 * 60
-log = logging.getLogger("frenchtoast.games")
+log = logging.getLogger("melonsoda.games")
 
 def _initial_variants(syllable: str) -> set[str]:
     """Return syllables connected by the Korean initial-sound rule (두음법칙)."""

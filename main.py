@@ -1,4 +1,4 @@
-"""FrenchToast 디스코드 봇 진입점."""
+"""MelonSoda 디스코드 봇 진입점."""
 
 from __future__ import annotations
 
@@ -23,13 +23,13 @@ logging.basicConfig(
 # Keep routine HTTP/gateway traffic out of the application's operational logs.
 logging.getLogger("discord").setLevel(logging.WARNING)
 logging.getLogger("aiohttp.access").setLevel(logging.WARNING)
-log = logging.getLogger("frenchtoast")
+log = logging.getLogger("melonsoda")
 
-PREFIX = "ㅍ"
-EMBED_COLOR = 0xE8A75D  # 프렌치토스트 색
+PREFIX = "ㅁ"
+EMBED_COLOR = 0xB7D980  # 멜론소다 민트색
 
 
-class FrenchToast(commands.Bot):
+class MelonSoda(commands.Bot):
     def __init__(self) -> None:
         intents = discord.Intents.default()
         intents.members = True          # 입장/퇴장 이벤트 (개발자 포털에서 활성화 필요)
@@ -139,7 +139,7 @@ async def main() -> None:
     token = os.getenv("DISCORD_TOKEN")
     if not token:
         raise SystemExit("환경변수 DISCORD_TOKEN 이 설정되지 않았습니다.")
-    bot = FrenchToast()
+    bot = MelonSoda()
     async with bot:
         await bot.start(token)
 

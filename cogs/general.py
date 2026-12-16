@@ -91,7 +91,7 @@ class General(commands.Cog):
 
     def _help_page(self, prefix: str, title: str, fields: list[tuple[str, str]]) -> discord.Embed:
         embed = discord.Embed(
-            title=f"🍞 FrenchToast · {title}",
+            title=f"🍈 MelonSoda · {title}",
             description=f"명령어 앞에 `{prefix}`를 붙여 사용하세요.",
             color=self.bot.embed_color,
         )

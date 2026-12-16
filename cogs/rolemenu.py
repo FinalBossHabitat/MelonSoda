@@ -69,7 +69,7 @@ class RoleMenu(commands.Cog):
         desc = "셀렉트 메뉴에서 원하는 역할을 추가하세요\n" + (
             "아래 역할 중 한 개만 사용할 수 있어요" if single else "아래 역할을 여러 개 고를 수 있어요"
         )
-        embed = discord.Embed(title=title or "역할 메뉴", description=desc, color=discord.Color.gold())
+        embed = discord.Embed(title=title or "역할 메뉴", description=desc, color=self.bot.embed_color)
         set_command_footer(embed, ctx.author)
         for role in roles:
             embed.add_field(name=role.name, value=role.mention, inline=True)

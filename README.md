@@ -1,4 +1,4 @@
-# 🍞 FrenchToast
+# 🍈 MelonSoda
 
 Python(discord.py) 디스코드 봇 · 접두사 `ㅍ` · Render 배포 지원
 
@@ -44,7 +44,7 @@ Python(discord.py) 디스코드 봇 · 접두사 `ㅍ` · Render 배포 지원
 
 ## 1. 디스코드 봇 만들기
 
-1. https://discord.com/developers/applications → **New Application** → 이름 `FrenchToast`
+1. https://discord.com/developers/applications → **New Application** → 이름 `MelonSoda`
 2. **Bot** 탭 → **Reset Token** 으로 토큰 복사 (= `DISCORD_TOKEN`)
 3. 같은 Bot 탭의 **Privileged Gateway Intents** 에서 아래 두 개 **반드시 켜기**
    - `SERVER MEMBERS INTENT` (입장/퇴장 감지)
@@ -68,7 +68,7 @@ Render 무료 플랜은 디스크가 휘발성이라 재시작마다 파일이 �
 ## 3. Render 배포
 
 1. 이 폴더를 GitHub 저장소로 push
-2. Render 대시보드 → **New → Blueprint** → 저장소 선택 (`render.yaml` 자동 인식). Blueprint는 봇과 음악 재생에 필요한 FFmpeg를 포함한 단일 `frenchtoast` 서비스를 만듭니다.
+2. Render 대시보드 → **New → Blueprint** → 저장소 선택 (`render.yaml` 자동 인식). Blueprint는 봇과 음악 재생에 필요한 FFmpeg를 포함한 단일 `melonsoda` 서비스를 만듭니다.
 3. `DISCORD_TOKEN`, `MONGODB_URI` 입력 → 배포
 4. 배포가 끝나면 음성 채널에서 `ㅍ입장` 후 `ㅍ재생 <검색어>` 또는 SoundCloud 링크로 재생하세요. `ㅍ재생` 명령과 함께 음악 파일을 첨부하면 첨부 파일을 재생합니다.
 
@@ -80,7 +80,7 @@ Render 무료 인스턴스 시간은 워크스페이스 단위로 계산됩니�
 
 ## 로컬 실행
 
-로그는 콘솔에 출력되며 Render 대시보드의 `frenchtoast` 서비스 로그에서 확인할 수 있습니다. 기본 레벨은 `INFO`이고, 봇 상세 로그가 필요하면 `LOG_LEVEL=DEBUG`로 설정하세요. Render 무료 서비스의 로컬 파일은 재시작·재배포 후 보존되지 않으므로 로그 파일은 생성하지 않습니다.
+로그는 콘솔에 출력되며 Render 대시보드의 `melonsoda` 서비스 로그에서 확인할 수 있습니다. 기본 레벨은 `INFO`이고, 봇 상세 로그가 필요하면 `LOG_LEVEL=DEBUG`로 설정하세요. Render 무료 서비스의 로컬 파일은 재시작·재배포 후 보존되지 않으므로 로그 파일은 생성하지 않습니다.
 
 ```bash
 python -m venv .venv
