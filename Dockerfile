@@ -1,3 +1,4 @@
+FROM denoland/deno:bin-2.9.9 AS deno
 FROM python:3.12-slim AS mixer
 WORKDIR /build
 RUN apt-get update && apt-get install -y --no-install-recommends g++ make
@@ -15,6 +16,7 @@ RUN apt-get update \
     && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /app
+COPY --from=deno /deno /usr/local/bin/deno
 COPY requirements.txt ./
 RUN pip install --no-cache-dir -r requirements.txt
 COPY . .

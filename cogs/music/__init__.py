@@ -4,7 +4,7 @@ import asyncio
 import logging
 from collections import deque
 from typing import Literal
-from urllib.parse import urlparse
+from urllib.parse import unquote, urlsplit
 
 import discord
 from discord.ext import commands
@@ -16,11 +16,11 @@ from .dashboard import SAME_CHANNEL, run_dashboard
 from .models import MAX_QUEUE, GuildPlayer, Track
 from .playback import play_loop
 from .radio import cancel_lookup, set_radio
-from .soundcloud import has_soundcloud_client_id, soundcloud_entries, track_from_info
+from .soundcloud import media_entries, track_from_info, cache_stream
+from .providers import SEARCH_RESULTS, match_query, route
 from .views import SearchView, queue_pages
 
 log = logging.getLogger(__name__)
-SEARCH_RESULTS = 5
 
 
 class VoiceChannelRequired(commands.CheckFailure):
@@ -123,17 +123,11 @@ class Music(commands.Cog):
         if await self._ensure_voice(ctx, player):
             await ctx.reply(f"🔊 {player.voice.channel.mention}에 입장했어요.", mention_author=False)
 
-    @commands.hybrid_command(name="재생", description="SoundCloud 검색어나 링크, 음악 파일로 재생해요", aliases=["play"])
-    @discord.app_commands.describe(query="검색어 또는 SoundCloud 링크", audio="첨부할 음악 파일")
+    @commands.hybrid_command(name="재생", description="검색어나 음악 링크, 첨부 파일로 재생해요", aliases=["play"])
+    @discord.app_commands.describe(query="검색어(yt: 또는 sc:), 음악 링크, radio:HTTPS 주소", audio="첨부할 음악 파일")
     @commands.guild_only()
     async def play(self, ctx: commands.Context, audio: discord.Attachment | None = None, *, query: str = ""):
         await ctx.defer()
-        log.info(
-            "음악 재생 명령 수신 guild=%s user=%s query=%r",
-            ctx.guild.id if ctx.guild else "unknown",
-            ctx.author.id,
-            query[:160],
-        )
         if not isinstance(ctx.author, discord.Member) or not ctx.author.voice:
             await ctx.reply("먼저 음성 채널에 들어가 주세요.", mention_author=False)
             return
@@ -162,45 +156,55 @@ class Music(commands.Cog):
             await ctx.reply(f"✅ **{audio_attachment.filename}**을(를) 재생 목록에 추가했어요.", mention_author=False)
             return
         if not query.strip():
-            await ctx.reply("검색어, SoundCloud 링크 또는 음악 파일을 첨부해 주세요.", mention_author=False)
+            await ctx.reply("검색어, 음악 링크 또는 음악 파일을 첨부해 주세요.", mention_author=False)
             return
-        if query.startswith(("http://", "https://")):
-            host = (urlparse(query).hostname or "").lower()
-            if host != "soundcloud.com" and not host.endswith(".soundcloud.com"):
-                await ctx.reply("현재는 SoundCloud 링크만 지원해요.", mention_author=False)
-                return
-            search = query
-        else:
-            search = f"scsearch{SEARCH_RESULTS}:{query}"
-
+        try:
+            kind, search = route(query)
+        except ValueError as exc:
+            await ctx.reply(str(exc), mention_author=False)
+            return
         player = self._player(ctx)
         if not await self._ensure_voice(ctx, player):
             return
         try:
-            entries = await asyncio.to_thread(soundcloud_entries, search)
-            results = [track for info in entries if (track := track_from_info(info, ctx.author.display_name))]
-        except DownloadError as exc:
-            # SoundCloud may reject datacenter IPs before search starts. Keep
-            # yt-dlp's full traceback out of routine logs; it includes a long
-            # networking stack and does not help recover from a 403.
-            log.warning("SoundCloud 검색 실패 guild=%s: %s", ctx.guild.id, exc)
-            if not has_soundcloud_client_id():
-                message = "SoundCloud 검색이 서버에서 차단됐어요. 운영자가 SOUNDCLOUD_CLIENT_ID를 설정해야 해요."
+            if kind in ("radio", "file"):
+                parts = urlsplit(search)
+                label = parts.hostname if kind == "radio" else unquote(parts.path.split("/")[-1])
+                results = [Track(discord.utils.escape_mentions(label[:160]), search, None,
+                                 ctx.author.display_name, direct_audio=True, external=True, live=kind == "radio")]
             else:
-                message = "SoundCloud가 검색 요청을 거부했어요. 잠시 후 다시 시도해 주세요."
-            await ctx.reply(message, mention_author=False)
+                if kind == "match":
+                    key = ("match", search)
+                    search = player.media.get(key)
+                    if not search:
+                        search = await asyncio.to_thread(match_query, key[1])
+                        player.media.put(key, search, 120)
+                entries = player.media.get(search)
+                if entries is None:
+                    entries = await asyncio.wait_for(asyncio.to_thread(media_entries, search), 30)
+                    if entries:
+                        # Retain only small display fields, never the full format list.
+                        fields = ("title", "webpage_url", "original_url", "url", "duration", "thumbnail", "is_live")
+                        if kind == "site" and len(entries) == 1:
+                            cache_stream(player.media, entries[0].get("webpage_url"), entries[0])
+                        entries = [{k: item.get(k) for k in fields} for item in entries]
+                        player.media.put(search, entries, 120)
+                results = [track for info in entries if (track := track_from_info(info, ctx.author.display_name))]
+        except (DownloadError, TimeoutError, OSError, ValueError) as exc:
+            log.warning("음악 검색 실패 guild=%s error=%s", ctx.guild.id, type(exc).__name__)
+            await ctx.reply("음악을 찾지 못했어요. 공개 곡 링크나 다른 검색어를 사용해 주세요.", mention_author=False)
             return
-        except Exception:
-            log.exception("SoundCloud 처리 실패 guild=%s", ctx.guild.id)
-            await ctx.reply("SoundCloud에서 곡을 찾지 못했어요. 검색어나 링크를 확인해 주세요.", mention_author=False)
+        except Exception as exc:
+            log.warning("음악 처리 실패 guild=%s error=%s", ctx.guild.id, type(exc).__name__)
+            await ctx.reply("음악을 불러오지 못했어요. 잠시 후 다시 시도해 주세요.", mention_author=False)
             return
         if not player.can_control(ctx.author):
             await ctx.send(SAME_CHANNEL, ephemeral=True)
             return
         if not results:
-            await ctx.reply("검색 결과가 없어요. 다른 검색어나 SoundCloud 링크로 시도해 주세요.", mention_author=False)
+            await ctx.reply("검색 결과가 없어요. 다른 검색어나 음악 링크로 시도해 주세요.", mention_author=False)
             return
-        if query.startswith(("http://", "https://")):
+        if kind in ("site", "file", "radio"):
             if player.quiz_task:
                 await ctx.send("음악 퀴즈가 끝난 뒤 재생해 주세요.", ephemeral=True)
                 return
@@ -212,12 +216,13 @@ class Music(commands.Cog):
             for track in added:
                 await self._enqueue(player, track, ctx.author)
             if len(added) == 1:
-                message = f"✅ **{added[0].title}** 을(를) 재생 목록에 추가했어요."
+                message = f"✅ **{discord.utils.escape_mentions(added[0].title[:160])}** 을(를) 재생 목록에 추가했어요."
             else:
-                message = f"✅ SoundCloud 목록에서 {len(added)}곡을 재생 목록에 추가했어요."
+                message = f"✅ {added[0].platform} 목록에서 {len(added)}곡을 재생 목록에 추가했어요."
             await ctx.reply(message, mention_author=False)
             return
-        await ctx.reply("검색 결과에서 곡을 골라 주세요.", view=SearchView(self, player, ctx.author, results[:SEARCH_RESULTS]), mention_author=False)
+        prompt = "비슷한 곡을 찾았어요. 재생할 버전을 골라 주세요." if kind == "match" else "검색 결과에서 곡을 골라 주세요."
+        await ctx.reply(prompt, view=SearchView(self, player, ctx.author, results[:SEARCH_RESULTS]), mention_author=False)
 
     @commands.hybrid_command(name="라디오", description="대기 목록이 끝나면 SoundCloud 추천 곡을 재생해요", aliases=["radio"])
     @commands.guild_only()

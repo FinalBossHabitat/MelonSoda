@@ -1,0 +1,212 @@
+import asyncio
+import io
+import os
+import shutil
+import socket
+import subprocess
+import unittest
+from collections import deque
+from types import SimpleNamespace as NS
+from unittest.mock import AsyncMock, Mock, patch
+
+import discord
+import yt_dlp
+
+from audio.mixer import AudioMixer, MixerLayer
+from audio.pcm import FRAME_BYTES, SILENCE
+from cogs.library import snapshot
+from cogs.music import Music, playback, providers
+from cogs.music.direct import AudioReader, open_audio
+from cogs.music.models import GuildPlayer, MediaCache, Track
+from cogs.music.soundcloud import YDL_OPTIONS, cache_stream, track_from_info
+
+
+class ProviderTests(unittest.TestCase):
+    def test_routes_have_matching_installed_extractors(self):
+        urls = {
+            "https://www.youtube.com/watch?v=BaW_jenozKc": "YouTube",
+            "https://music.youtube.com/watch?v=BaW_jenozKc": "YouTube Music",
+            "https://youtu.be/BaW_jenozKc": "YouTube",
+            "https://soundcloud.com/artist/song": "SoundCloud",
+            "https://artist.bandcamp.com/album/record": "Bandcamp",
+            "https://audiomack.com/artist/song/test": "Audiomack",
+        }
+        with yt_dlp.YoutubeDL(YDL_OPTIONS) as ydl:
+            self.assertNotIn("Generic", ydl._ies)
+            for url, platform in urls.items():
+                self.assertEqual(providers.route(url), ("site", url))
+                self.assertTrue(any(ie.suitable(url) for ie in ydl._ies.values()), url)
+                track = track_from_info({"url": url}, "me")
+                self.assertEqual(track.platform, platform)
+                self.assertEqual(snapshot([track])[0]["url"], url)
+
+    @patch.dict(os.environ, MUSIC_SEARCH_PROVIDER="youtube")
+    def test_search_override_and_metadata(self):
+        self.assertEqual(providers.route("piano"), ("search", "ytsearch5:piano"))
+        self.assertEqual(providers.route("sc: piano"), ("search", "scsearch5:piano"))
+        with patch.object(providers, "_json", return_value={"title": "Title", "author_name": "Artist"}) as fetch:
+            query = providers.match_query("https://open.spotify.com/intl-ko/track/" + "a" * 22 + "?si=test")
+            self.assertEqual(query, "ytsearch5:Artist Title")
+            self.assertNotIn("si=", fetch.call_args.args[2]["url"])
+            fetch.return_value = {"results": [{"artistName": "Artist", "trackName": "Song"}]}
+            query = providers.match_query("https://music.apple.com/kr/album/title/123?i=456")
+            self.assertEqual(query, "ytsearch5:Artist Song")
+            self.assertEqual(fetch.call_args.args[2], {"id": "456", "country": "kr"})
+            with self.assertRaises(ValueError):
+                providers.match_query("https://open.spotify.com/playlist/123")
+
+    def test_direct_links_and_unsupported_hosts(self):
+        for url in ("https://youtube.com.example.org/song", "http://example.org/t.mp3",
+                    "file:///tmp/a.mp3", "https://user@youtube.com/a", "https://a.com:22/a.mp3",
+                    "https://a.com\\@youtube.com/test", "radio:http://example.org/"):
+            with self.assertRaises(ValueError, msg=url):
+                providers.route(url)
+        self.assertEqual(providers.route("radio:https://example.org/live")[0], "radio")
+        self.assertEqual(providers.route("https://example.org/t.MP3?key=1")[0], "file")
+        addresses = [(socket.AF_INET, socket.SOCK_STREAM, 6, "", (ip, 443))
+                     for ip in ("127.0.0.1", "169.254.169.254", "10.1.1.1", "224.0.0.1")]
+        with patch("socket.getaddrinfo", return_value=addresses), patch("socket.socket") as connect:
+            with self.assertRaises(ValueError):
+                open_audio("https://example.org/t.mp3")
+            connect.assert_not_called()
+
+    def test_stream_expiry_and_cache_bounds(self):
+        cache = MediaCache()
+        url = "https://soundcloud.com/artist/song"
+        cache_stream(cache, url, {"url": "https://example.org/song?expire=1"})
+        self.assertIsNone(cache.get(("stream", url)))
+        cache_stream(cache, url, {"url": "https://example.org/song", "formats": [1]})
+        self.assertNotIn("formats", cache.get(("stream", url)))
+        for key in range(100):
+            cache.put(key, key, 30)
+        self.assertEqual(len(cache.entries), 64)
+        self.assertIsNone(cache.get(0))
+        cache.put("test", 2, -1)
+        self.assertIsNone(cache.get("test"))
+
+    @unittest.skipUnless(shutil.which("ffmpeg"), "FFmpeg unavailable")
+    def test_real_ffmpeg_reads_restricted_pipe(self):
+        mp3 = subprocess.check_output([
+            "ffmpeg", "-v", "error", "-f", "lavfi", "-i", "sine=duration=0.3",
+            "-f", "mp3", "pipe:1"], timeout=5)
+        source = playback.stream_source({"reader": AudioReader(io.BytesIO(mp3))})
+        self.addCleanup(source.cleanup)
+        frames = list(iter(source.read, b""))
+        self.assertGreater(len(frames), 10)
+        self.assertTrue(any(map(any, frames)))
+
+
+class PipelineTests(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        self.mixer = AudioMixer()
+        self.mixer.music_volume = 100
+        self.addCleanup(self.mixer.cleanup)
+        self.player = GuildPlayer(1, NS(send=AsyncMock()), deque(), voice=Mock(), mixer=self.mixer)
+
+    async def test_search_cache_and_playlist(self):
+        cog = Music(NS(storage=None))
+        cog.players[1] = self.player
+        cog._ensure_voice = AsyncMock(return_value=True)
+        cog._enqueue = AsyncMock()
+        author = Mock(spec=discord.Member, display_name="A", voice=NS(channel=self.player.voice.channel))
+        ctx = NS(guild=NS(id=1), author=author, reply=AsyncMock(), defer=AsyncMock(),
+                 message=NS(attachments=[]), interaction=None)
+        entries = [{"title": str(n), "url": f"https://youtube.com/watch?v={n}"} for n in range(6)]
+        with patch("cogs.music.asyncio.to_thread", new=AsyncMock(return_value=entries)) as extract:
+            for _ in range(2):
+                await Music.play.callback(cog, ctx, query="yt: piano")
+            extract.assert_awaited_once()
+            view = ctx.reply.await_args.kwargs["view"]
+            self.assertEqual(len(view.children[0].options), 5)
+            self.assertIn("YouTube", view.children[0].options[0].description)
+            await Music.play.callback(cog, ctx, query="https://youtube.com/playlist?list=xyz")
+            self.assertEqual(cog._enqueue.await_count, 6)
+
+    async def test_refill_waits_for_cushion_and_drains_tail(self):
+        layer = MixerLayer(Mock(), asyncio.get_running_loop(), asyncio.Event())
+        self.mixer._layers.add(layer)
+        frame = b"\x01" * FRAME_BYTES
+        layer.frames.put(frame)
+        self.assertEqual(self.mixer.read(), frame)
+        self.assertEqual(self.mixer.read(), SILENCE)
+        self.assertEqual(layer.underruns, 1)
+        layer.frames.put(frame)
+        self.assertEqual(self.mixer.read(), SILENCE)
+        layer.exhausted.set()
+        self.assertEqual(self.mixer.read(), frame)
+        self.assertTrue(layer.stopped.is_set())
+
+    async def test_preloaded_frames_follow_last_frame_without_overlap(self):
+        self.player.queue.extend(Track(str(i), str(i), 1, "A", direct_audio=True) for i in (1, 2))
+
+        def source(info, *args):
+            value = int(info["url"])
+            return Mock(read=Mock(side_effect=[bytes([value]) * FRAME_BYTES] * 3 + [b""]))
+
+        create = self.enterContext(patch.object(playback, "stream_source", side_effect=source))
+        async with asyncio.timeout(4):
+            task = asyncio.create_task(playback.play_loop(self.player))
+            while len(self.mixer._layers) < 2 or not all(l.exhausted.is_set() for l in self.mixer._layers):
+                await asyncio.sleep(0.001)
+            self.assertEqual(sum(l.paused for l in self.mixer._layers), 1)
+            frames = []
+            for _ in range(6):
+                frames.append(self.mixer.read()[0])
+                await asyncio.sleep(0.01)
+            await task
+            self.assertEqual(frames, [1, 1, 1, 2, 2, 2])
+            self.assertEqual(create.call_count, 2)
+            self.assertFalse(self.mixer._layers)
+
+    async def test_shuffle_discards_stale_preload(self):
+        self.player.queue.extend(Track(str(i), str(i), 1, "A", direct_audio=True) for i in (1, 2, 3))
+        create = self.enterContext(patch.object(playback, "stream_source"))
+        async with asyncio.timeout(4):
+            create.side_effect = lambda *args: Mock(read=Mock(side_effect=[SILENCE, b""]))
+            task = asyncio.create_task(playback.play_loop(self.player))
+            while len(self.mixer._layers) < 2:
+                await asyncio.sleep(0.001)
+            old = next(l for l in self.mixer._layers if l.paused)
+            self.player.queue.reverse()
+            self.player.skip()
+            while self.player.current.title != "3":
+                await asyncio.sleep(0.001)
+            self.assertTrue(old.stopped.is_set())
+            task.cancel()
+            with self.assertRaises(asyncio.CancelledError):
+                await task
+            self.assertFalse(self.mixer._layers)
+
+    async def test_expired_stream_retries_fresh_once(self):
+        url = "https://soundcloud.com/artist/title"
+        self.player.queue.append(Track("Song", url, 5, "user"))
+        cache_stream(self.player.media, url, {"url": "https://example.org/stale"})
+        fetch = self.enterContext(patch.object(playback.asyncio, "to_thread",
+                                               new=AsyncMock(return_value={"url": "https://example.org/new"})))
+        create = self.enterContext(patch.object(playback, "stream_source"))
+        create.side_effect = [Mock(read=Mock(return_value=b"")), Mock(read=Mock(side_effect=[SILENCE, b""]))]
+        async with asyncio.timeout(3):
+            task = asyncio.create_task(playback.play_loop(self.player))
+            while not task.done():
+                self.mixer.read()
+                await asyncio.sleep(0.002)
+            await task
+        self.assertEqual(create.call_count, 2)
+        fetch.assert_awaited_once_with(playback.extract_stream, url)
+        self.player.text_channel.send.assert_not_awaited()
+
+    async def test_radio_reconnects_only_once(self):
+        track = Track("Station", "https://example.org/live", None, "me",
+                      direct_audio=True, external=True, live=True)
+        self.player.queue.append(track)
+        fetch = self.enterContext(patch.object(playback.asyncio, "to_thread", new=AsyncMock()))
+        create = self.enterContext(patch.object(playback, "stream_source"))
+        create.side_effect = lambda *args: Mock(read=Mock(side_effect=[SILENCE, b""]))
+        async with asyncio.timeout(3):
+            task = asyncio.create_task(playback.play_loop(self.player))
+            while not task.done():
+                self.mixer.read()
+                await asyncio.sleep(0.002)
+            await task
+        self.assertEqual(fetch.await_count, 2)
+        self.assertFalse(self.player.queue)

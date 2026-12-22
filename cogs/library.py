@@ -1,4 +1,4 @@
-"""Server soundboard and personal SoundCloud collections."""
+"""Server soundboard and personal music collections."""
 
 from __future__ import annotations
 
@@ -8,7 +8,6 @@ import io
 import re
 import subprocess
 from typing import Literal
-from urllib.parse import urlsplit
 
 import discord
 from discord.ext import commands
@@ -16,6 +15,7 @@ from discord.ext import commands
 from audio.pcm import FRAME_BYTES
 from .music.dashboard import SAME_CHANNEL
 from .music.radio import cancel_lookup
+from .music.providers import provider
 from .music.models import MAX_QUEUE, Track
 from .music.views import _queue_text
 from .quiz import play_quiz
@@ -28,12 +28,7 @@ def playlist_key(guild_id, user_id):
 def snapshot(tracks):
     saved = []
     for track in tracks:
-        if track.direct_audio:
-            continue
-        url = urlsplit(track.webpage_url)
-        if url.scheme not in ("http", "https") or not (
-            url.hostname == "soundcloud.com" or (url.hostname or "").endswith(".soundcloud.com")
-        ):
+        if track.direct_audio or not provider(track.webpage_url):
             continue
         saved.append({"title": track.title[:200], "url": track.webpage_url, "duration": track.duration})
     return saved
@@ -110,7 +105,7 @@ class Library(commands.Cog):
                 tracks.extend(player.queue)
             items = snapshot(tracks)
             if not items:
-                await ctx.send("저장할 SoundCloud 곡이 없어요. 첨부 파일은 저장할 수 없어요.", ephemeral=True)
+                await ctx.send("저장할 곡이 없어요. 첨부 파일과 직접 오디오 주소는 저장할 수 없어요.", ephemeral=True)
                 return
         if action in ("저장", "추가", "삭제", "제거"):
             async with self.bot.storage.edit_record(key) as lists:

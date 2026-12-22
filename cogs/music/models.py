@@ -1,15 +1,38 @@
 from __future__ import annotations
 
 import asyncio
-from collections import deque
+from collections import OrderedDict, deque
 from dataclasses import dataclass, field
+from time import monotonic
 
 import discord
 
 from utils.storage import GuildStorage
 from audio.mixer import AudioMixer, MixerLayer
+from .providers import provider
 
 MAX_QUEUE = 50
+
+
+class MediaCache:
+    """Bounded, per-voice-session metadata and stream cache."""
+    def __init__(self):
+        self.entries = OrderedDict()
+
+    def get(self, key):
+        item = self.entries.pop(key, None)
+        if item and item[0] > monotonic():
+            self.entries[key] = item
+            return item[1]
+
+    def discard(self, key):
+        self.entries.pop(key, None)
+
+    def put(self, key, value, ttl):
+        self.entries[key] = (monotonic() + ttl, value)
+        self.entries.move_to_end(key)
+        if len(self.entries) > 64:
+            self.entries.popitem(last=False)
 
 
 @dataclass
@@ -22,6 +45,14 @@ class Track:
     artwork: str | None = None
     requester_id: int | None = None
     automatic: bool = False
+    external: bool = False
+    live: bool = False
+
+    @property
+    def platform(self):
+        if self.external:
+            return "인터넷 라디오" if self.live else "HTTPS"
+        return "Discord" if self.direct_audio else provider(self.webpage_url) or "음악"
 
 
 @dataclass
@@ -55,6 +86,7 @@ class GuildPlayer:
     recent: deque[str] = field(default_factory=lambda: deque(maxlen=30))
     idle_seconds: int = 120
     resuming: bool = False
+    media: MediaCache = field(default_factory=MediaCache)
     writes: set[asyncio.Task] = field(default_factory=set)
 
     def apply_defaults(self, settings):
@@ -74,7 +106,7 @@ class GuildPlayer:
         if self.restart_requested:
             return self.seek_position
         frames = self.current_layer.played_frames if self.current_layer else 0
-        return self.start_position + frames * 0.02 * self.speed
+        return self.start_position + frames * 0.02 * (1 if self.current and self.current.live else self.speed)
 
     def pause(self, paused: bool) -> str:
         layer = self.current_layer
@@ -88,6 +120,8 @@ class GuildPlayer:
         layer = self.current_layer
         if not layer or layer.stopped.is_set() or not self.mixer or not self.current:
             return "재생 중인 곡이 없어요."
+        if self.current.live:
+            return "라이브 방송은 이동하거나 배속을 바꿀 수 없어요."
         if layer.paused:
             return "음악을 다시 재생한 뒤 시도해 주세요."
         self.seek_position = max(0, self.position + offset)

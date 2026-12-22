@@ -38,9 +38,10 @@ def dashboard_embed(player: GuildPlayer, color: int) -> discord.Embed:
             elapsed = min(elapsed, track.duration)
             pos = int(16 * elapsed / track.duration)
             bar = "━" * pos + "●" + "─" * (16 - pos) + "  "
+        duration = "LIVE" if track.live else format_duration(track.duration)
         embed.description = (
-            f"신청  ·  {_queue_text(track.requester, 48)}\n\n"
-            f"`{bar}{format_duration(elapsed)} / {format_duration(track.duration)}`"
+            f"{track.platform}  ·  신청  ·  {_queue_text(track.requester, 48)}\n\n"
+            f"`{bar}{format_duration(elapsed)} / {duration}`"
         )
     else:
         embed.description = player.radio_status or "다음 곡을 `/재생`으로 신청해 주세요."
@@ -53,7 +54,7 @@ def dashboard_embed(player: GuildPlayer, color: int) -> discord.Embed:
     if mixer:
         embed.set_footer(text=(
             f"음악 {mixer.music_volume}%  ·  TTS {mixer.speech_volume}%  ·  효과음 {mixer.effect_volume}%  ·  "
-            f"{player.speed:g}배  ·  반복 {REPEAT[player.repeat]}  ·  자동 조절 {'켬' if mixer.ducking else '끔'}"
+            f"{1 if track and track.live else player.speed:g}배  ·  반복 {REPEAT[player.repeat]}  ·  자동 조절 {'켬' if mixer.ducking else '끔'}"
         ))
     return embed
 

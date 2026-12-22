@@ -4,7 +4,7 @@ import asyncio
 import logging
 import re
 import shlex
-from urllib.parse import urlparse
+import time
 
 import discord
 from yt_dlp.utils import DownloadError
@@ -12,7 +12,8 @@ from yt_dlp.utils import DownloadError
 from utils.monthly import record_event
 from .models import GuildPlayer
 from .radio import permalink, start_radio
-from .soundcloud import extract_stream, has_soundcloud_client_id
+from .soundcloud import extract_stream, cache_stream
+from .direct import open_audio
 
 log = logging.getLogger(__name__)
 
@@ -44,13 +45,11 @@ class _AudioFrameProbe(discord.AudioSource):
     def __init__(self, source: discord.AudioSource) -> None:
         self.source = source
         self.frames = 0
-        self.nonempty_frames = 0
 
     def read(self) -> bytes:
         frame = self.source.read()
         if frame:
             self.frames += 1
-            self.nonempty_frames += 1
         return frame
 
     def is_opus(self) -> bool:
@@ -60,31 +59,142 @@ class _AudioFrameProbe(discord.AudioSource):
         self.source.cleanup()
 
 
+class _MusicPCM(discord.FFmpegPCMAudio):
+    def cleanup(self):
+        # discord.py can drop the pipe handles when FFmpeg has already exited.
+        process = getattr(self, "_process", None)
+        try:
+            super().cleanup()
+        finally:
+            if process:
+                for pipe in (process.stdout, process.stderr, process.stdin):
+                    if pipe and not pipe.closed:
+                        try:
+                            pipe.close()
+                        except BrokenPipeError:
+                            pass
+
+
 def stream_source(info: dict, start_position=0, speed=1.0, *, limit=None):
     headers = info.get("http_headers") or {}
     header_text = "".join(f"{key}: {value}\r\n" for key, value in headers.items())
-    before_options = "-nostdin -loglevel warning -reconnect 1 -reconnect_streamed 1 -reconnect_delay_max 5"
-    if start_position > 0:
+    reader = info.get("reader")
+    before_options = "-nostdin -loglevel warning -threads 1"
+    if reader:
+        before_options += " -protocol_whitelist pipe,fd -format_whitelist mp3,aac,ogg,wav,flac,mov,m4a,mp4,3gp,3g2,mj2"
+        before_options += " -probesize 32768 -analyzeduration 300000"
+    else:
+        before_options += " -rw_timeout 15000000 -reconnect 1 -reconnect_streamed 1 -reconnect_delay_max 5"
+        before_options += " -reconnect_on_network_error 1 -reconnect_on_http_error 5xx"
+    if start_position > 0 and not reader:
         before_options += f" -ss {start_position:.2f}"
     if header_text:
         before_options += f" -headers {shlex.quote(header_text)}"
-    audio_options = "-vn"
+    audio_options = "-vn -sn -dn"
+    if reader and start_position > 0:
+        audio_options += f" -ss {start_position:.2f}"
     if speed != 1.0:
         audio_options += f" -filter:a atempo={speed:g}"
     if limit:
         audio_options += f" -t {limit}"
-    return discord.FFmpegPCMAudio(
-        info["url"],
+    return _MusicPCM(
+        reader or info["url"], pipe=bool(reader),
         before_options=before_options,
         options=audio_options,
         stderr=_FFmpegLogSink(),
     )
 
 
+async def _resolve(player, track):
+    if track.external:
+        reader = await asyncio.wait_for(asyncio.to_thread(open_audio, track.webpage_url), 20)
+        return {"reader": reader, "is_live": track.live}, False
+    if track.direct_audio:
+        return {"url": track.webpage_url}, False
+    info = player.media.get(("stream", track.webpage_url))
+    if info:
+        return info, True
+    info = await asyncio.wait_for(asyncio.to_thread(extract_stream, track.webpage_url), 25)
+    cache_stream(player.media, track.webpage_url, info)
+    return info, False
+
+
+class _Preload:
+    """Own at most one silent, bounded layer until the next queue pop."""
+
+    def __init__(self, player):
+        self.player = player
+        self.task = self.track = self.layer = None
+
+    async def _prepare(self):
+        player = self.player
+        try:
+            self.info, self.cached = await _resolve(player, self.track)
+            if self.info.get("is_live") or player.mixer is not self.mixer:
+                return
+            self.source = _AudioFrameProbe(stream_source(self.info, 0, self.speed))
+            self.layer = self.mixer.add(self.source, asyncio.get_running_loop(), paused=True)
+        except Exception as exc:
+            log.debug("Music preload failed guild=%s error=%s", player.guild_id, type(exc).__name__)
+
+    def discard(self):
+        if self.task and not self.task.done():
+            self.task.cancel()
+        if self.layer:
+            self.mixer.remove(self.layer)
+        self.task = self.track = self.layer = None
+
+    async def watch(self, done):
+        player = self.player
+        current = player.current
+        if not current.duration or current.live:
+            await done.wait()
+            return
+        while not done.is_set():
+            remaining = (current.duration - player.position) / player.speed
+            if remaining <= 12 and not player.current_layer.paused:
+                candidate = player.queue[0] if player.queue else None
+                if player.repeat == "track" or (player.repeat == "queue" and not candidate):
+                    candidate = current
+                if candidate is not self.track:
+                    self.discard()
+                    if candidate and not candidate.live and not candidate.external:
+                        self.track, self.speed, self.mixer = candidate, player.speed, player.mixer
+                        self.task = asyncio.create_task(self._prepare())
+            try:
+                await asyncio.wait_for(done.wait(), max(0.5, min(5, remaining - 12)))
+            except TimeoutError:
+                pass
+
+    async def take(self, track, start):
+        if (self.track is track and not start and self.speed == self.player.speed
+                and self.mixer is self.player.mixer):
+            await self.task
+            if (self.layer and not self.layer.stopped.is_set() and not self.player.skipped
+                    and self.mixer is self.player.mixer):
+                layer = self.layer
+                self.layer = self.track = self.task = None
+                layer.paused = False
+                return self.info, self.cached, self.source, layer
+        self.discard()
+        return None
+
+
 async def play_loop(player: GuildPlayer) -> None:
+    preload = _Preload(player)
+    try:
+        await _play_queue(player, preload)
+    finally:
+        preload.discard()
+
+
+async def _play_queue(player, preload):
+    reconnecting = None
     while player.queue and player.voice and player.voice.is_connected():
         track = player.queue.popleft()
         player.current = track
+        retry_live = reconnecting is track
+        reconnecting = None
         resume = player.resuming
         player.resuming = False
         completed = False
@@ -94,28 +204,31 @@ async def play_loop(player: GuildPlayer) -> None:
         player.start_position = start_position = player.seek_position
         player.seek_position = 0
         player.changed.set()
+        started = time.monotonic()
         try:
-            info = {"url": track.webpage_url, "http_headers": {}} if track.direct_audio else await asyncio.to_thread(extract_stream, track.webpage_url)
+            prepared = await preload.take(track, start_position)
             if player.skipped:
                 continue
-            if track.automatic and not resume and (player.queue or not player.radio or player.quiz_task):
-                continue
+            if prepared:
+                info, cached, source, player.current_layer = prepared
+            else:
+                info, cached = await _resolve(player, track)
+                if player.skipped or (track.automatic and not resume and (
+                        player.queue or not player.radio or player.quiz_task)):
+                    if reader := info.get("reader"):
+                        reader.close()
+                    continue
+                if player.mixer is None:
+                    raise RuntimeError("오디오 믹서가 준비되지 않았어요.")
+                speed = 1.0 if info.get("is_live") else player.speed
+                source = _AudioFrameProbe(stream_source(info, start_position, speed))
+                player.current_layer = player.mixer.add(source, asyncio.get_running_loop())
             track.artwork = track.artwork or info.get("thumbnail")
-            stream_host = urlparse(info["url"]).hostname or "unknown"
-            log.info(
-                "음원 스트림 추출 완료 guild=%s title=%r host=%s protocol=%s ext=%s",
-                player.guild_id,
-                track.title,
-                stream_host,
-                info.get("protocol", "unknown"),
-                info.get("ext", "unknown"),
-            )
-            if player.mixer is None:
-                raise RuntimeError("오디오 믹서가 준비되지 않았어요.")
-            ffmpeg_source = stream_source(info, start_position, player.speed)
-            source = _AudioFrameProbe(ffmpeg_source)
-            loop = asyncio.get_running_loop()
-            player.current_layer = player.mixer.add(source, loop)
+            track.live = bool(info.get("is_live", track.live))
+            if track.live:
+                track.duration = None
+            elif not track.duration and info.get("duration"):
+                track.duration = int(info["duration"])
             done = player.current_layer.finished
             player.changed.set()
             log.info(
@@ -138,40 +251,28 @@ async def play_loop(player: GuildPlayer) -> None:
                     ))
                     player.writes.add(write)
                     write.add_done_callback(player.writes.discard)
-            await done.wait()
+            await preload.watch(done)
+            layer = player.current_layer
+            if getattr(layer, "first_mix", None) is not None:
+                log.debug("Music guild=%s platform=%s cache=%s preload=%s first_mix_ms=%.1f underruns=%d",
+                          player.guild_id, track.platform, cached, bool(prepared),
+                          (layer.first_mix - started) * 1000, layer.underruns)
             if source.frames == 0 and not player.skipped and not player.restart_requested:
+                player.media.discard(("stream", track.webpage_url))
+                if cached:
+                    player.queue.appendleft(track)
+                    player.seek_position, player.resuming = start_position, resume
+                    continue
                 raise RuntimeError("오디오 스트림에서 프레임을 받지 못했어요.")
         except asyncio.CancelledError:
             raise
-        except DownloadError as exc:
-            log.warning(
-                "SoundCloud 직접 재생 실패 guild=%s client_id_configured=%s: %s",
-                player.guild_id,
-                has_soundcloud_client_id(),
-                exc,
-            )
-            if "This video is DRM protected" in str(exc):
-                message = (
-                    f"⛔ **{track.title}**은(는) SoundCloud에서 DRM 보호 중이라 재생할 수 없어요. "
-                    "검색 결과에서 다른 곡을 선택해 주세요."
-                )
-            else:
-                message = (
-                    f"⚠️ **{track.title}**의 SoundCloud 정보를 가져오지 못했어요. "
-                    "client ID가 거부됐거나 SoundCloud가 서버 요청을 차단했을 수 있어요. "
-                    "운영자는 SOUNDCLOUD_CLIENT_ID를 최신 값으로 확인해 주세요."
-                )
-            try:
-                await player.text_channel.send(message)
-            except discord.HTTPException:
-                pass
-        except Exception:
-            log.exception("SoundCloud 직접 재생 실패 guild=%s", player.guild_id)
+        except Exception as exc:
+            log.warning("음악 재생 실패 guild=%s platform=%s error=%s",
+                        player.guild_id, track.platform, type(exc).__name__)
+            reason = "DRM 보호 곡이에요." if isinstance(exc, DownloadError) and "DRM" in str(exc) else "주소나 공개 상태를 확인해 주세요."
             try:
                 await player.text_channel.send(
-                    f"⚠️ **{track.title}** 재생에 실패해 다음 곡으로 넘어갈게요. "
-                    "SoundCloud에서 재생할 수 없는 트랙일 수 있어요."
-                )
+                    f"⚠️ **{discord.utils.escape_mentions(track.title[:160])}** ({track.platform}) 재생 실패. {reason}")
             except discord.HTTPException:
                 pass
         else:
@@ -182,7 +283,13 @@ async def play_loop(player: GuildPlayer) -> None:
                     player.radio_seed = url
                     if not resume:
                         player.recent.append(url)
-            if player.restart_requested:
+            if track.live and track.external and not (retry_live or player.skipped):
+                # A station can disconnect without sending an HTTP error.
+                # Retry once, preserving the single play count.
+                reconnecting = track
+                player.resuming = counted
+                player.queue.appendleft(track)
+            elif player.restart_requested:
                 player.resuming = counted
                 player.queue.appendleft(track)
             elif not player.skipped:

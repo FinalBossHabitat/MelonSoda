@@ -6,7 +6,7 @@ import logging
 import re
 from urllib.parse import urlsplit
 
-from .soundcloud import soundcloud_entries, track_from_info
+from .soundcloud import media_entries, track_from_info
 
 log = logging.getLogger(__name__)
 
@@ -38,7 +38,7 @@ async def _recommend(player):
 
     try:
         entries = await asyncio.wait_for(
-            asyncio.to_thread(soundcloud_entries, player.radio_seed + "/recommended"), 15)
+            asyncio.to_thread(media_entries, player.radio_seed + "/recommended"), 15)
         if not idle(player):
             player.radio_status = ""
             return

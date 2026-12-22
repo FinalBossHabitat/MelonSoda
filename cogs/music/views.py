@@ -32,7 +32,7 @@ def queue_pages(player: GuildPlayer, color: discord.Color) -> list[discord.Embed
         lines = header.copy()
         for index, track in enumerate(tracks[start:start + page_size], start + 1):
             lines.append(
-                f"{index}. {_queue_text(track.title, 100)} "
+                f"{index}. {_queue_text(track.title, 100)} · {track.platform} "
                 f"({format_duration(track.duration)}) · {_queue_text(track.requester, 40)}"
             )
         pages.append(discord.Embed(
@@ -52,7 +52,7 @@ class SearchSelect(discord.ui.Select):
         options = [
             discord.SelectOption(
                 label=track.title[:100],
-                description=f"{format_duration(track.duration)} · SoundCloud"[:100],
+                description=f"{format_duration(track.duration)} · {track.platform}"[:100],
                 value=str(index),
             )
             for index, track in enumerate(results)

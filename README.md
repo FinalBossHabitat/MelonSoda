@@ -43,7 +43,7 @@ Python(discord.py) 디스코드 봇 · 접두사 `ㅁ` · Render 배포 지원
 | `ㅁ효과음 [동작] [이름]` | 서버 효과음 목록·등록·재생·삭제 | 삭제는 등록자 또는 서버 관리자 |
 | `ㅁ끝말잇기` | 버튼으로 참가자를 모아 끝말잇기 (혼자 시작하면 봇과 대결) | 누구나 |
 | `ㅁ타자` / `ㅁ타자취소` | 한국어 문장 타자 연습 / 취소 | 누구나 |
-| `ㅁ입장` / `ㅁ재생 <검색어 또는 SoundCloud 링크>` | 음성 채널 입장 및 SoundCloud 음악 재생 (검색 결과는 드롭다운에서 선택, 음악 파일 첨부 재생 지원) | 누구나 |
+| `ㅁ입장` / `ㅁ재생 <검색어 또는 음악 링크>` | 음성 채널 입장 및 음악 재생 (검색 결과는 드롭다운에서 선택, 음악 파일 첨부 재생 지원) | 누구나 |
 | `ㅁ플레이어` | 현재 플레이어 열기 · 10초 이동, 일시정지, 스킵, 목록, 음량, 반복, 섞기, 자동 조절 | 같은 음성 채널 |
 | `ㅁ음량 <0~100> [음악/TTS/효과음]` | 음악, TTS 또는 효과음 음량 변경 (대상 생략 시 음악) | 같은 음성 채널 |
 | `ㅁ일시정지` / `ㅁ계속` / `ㅁ배속 <0.5~2>` / `ㅁ스킵` | 재생 제어 | 같은 음성 채널 |
@@ -98,7 +98,7 @@ Python(discord.py) 디스코드 봇 · 접두사 `ㅁ` · Render 배포 지원
 ### v1.3 · 플리, 효과음, 내 목소리
 
 - `ㅁ플리 저장 드라이브`로 현재 곡과 대기 곡을 저장하고 `ㅁ플리 재생 드라이브`로 불러오세요. 저장은 기존 목록을 덮어쓰지 않습니다. `ㅁ플리 추가`는 현재 곡을 기본 목록인 **즐겨찾기**에 추가합니다. 이름을 지정해 다른 목록에 추가할 수도 있어요.
-- `ㅁ플리 목록`으로 내 목록을 확인하고 `ㅁ플리 보기 드라이브`, `ㅁ플리 제거 드라이브 2`, `ㅁ플리 삭제 드라이브`로 관리하세요. 서버별 개인 목록 10개, 목록당 50곡까지 지원합니다. SoundCloud 링크만 저장하며 만료되는 첨부 파일은 제외합니다. 슬래시 명령 응답은 나에게만 보이고 접두사 명령 응답은 공개됩니다. 재생한 곡은 공용 플레이어에 표시됩니다.
+- `ㅁ플리 목록`으로 내 목록을 확인하고 `ㅁ플리 보기 드라이브`, `ㅁ플리 제거 드라이브 2`, `ㅁ플리 삭제 드라이브`로 관리하세요. 서버별 개인 목록 10개, 목록당 50곡까지 지원합니다. 지원하는 음악 사이트의 곡 링크를 저장하며 첨부 파일과 직접 오디오 주소는 제외합니다. 슬래시 명령 응답은 나에게만 보이고 접두사 명령 응답은 공개됩니다. 재생한 곡은 공용 플레이어에 표시됩니다.
 - `/효과음`에서 `등록`을 선택하고 이름과 2 MiB 이하 오디오 파일을 첨부하세요. 앞부분 최대 5초를 변환해 서버당 20개까지 저장합니다. `ㅁ효과음 재생 박수`처럼 재생하며 `ㅁ음량 40 효과음`으로 크기를 조절합니다. 음악과 동시에 재생할 수 있고 효과음끼리는 겹치지 않습니다. 효과음 명령은 사용자당 3초 간격입니다.
 - `/tts voice`에서 선희·인준 중 하나와 높이(-30~30 Hz)를 선택하세요. `/tts dictionary`에서 단어와 발음을 입력하면 내 채팅을 읽을 때만 적용합니다. 단어만 넣으면 삭제하고 모두 비우면 목록을 표시합니다. 서버별 개인 사전 20개까지 저장하고 긴 단어부터 한 번씩 치환합니다. 접두사 예시는 `ㅁtts목소리 인준 -5`, `ㅁtts발음 AI 에이아이`입니다.
 
@@ -125,7 +125,20 @@ Python(discord.py) 디스코드 봇 · 접두사 `ㅁ` · Render 배포 지원
    - `MESSAGE CONTENT INTENT` (`ㅁ` 명령어 인식)
 4. **OAuth2 → URL Generator**: scope `bot`, `applications.commands`, 권한 `Send Messages`, `Embed Links`, `Attach Files`, `Read Message History`, `View Channels`, `Connect`, `Speak`, `Manage Messages` → 생성된 URL 로 서버에 초대. `Manage Messages`는 끝말잇기 입력 메시지를 지우는 데 필요합니다.
 
-음악 기능은 `yt-dlp`로 SoundCloud 음원을 찾고 FFmpeg와 Discord 음성 연결로 직접 재생합니다. 별도 Lavalink 서비스는 필요하지 않습니다. `ㅁ재생 <검색어>` 또는 SoundCloud 링크를 사용하세요. SoundCloud에서 재생 가능한 공개 트랙만 재생됩니다.
+음악은 `yt-dlp`와 FFmpeg를 통해 Discord 음성 채널에서 재생합니다. 별도 Lavalink 서버나 유료 API 키는 필요하지 않습니다.
+
+| 입력 예시 | 동작 |
+|---|---|
+| `ㅁ재생 피아노` | 기본 검색 서비스의 결과에서 최대 5곡 중 선택합니다. 기본값은 SoundCloud이며 환경 변수 `MUSIC_SEARCH_PROVIDER=youtube`로 변경할 수 있습니다. |
+| `ㅁ재생 yt: 피아노` 또는 `ㅁ재생 sc: 피아노` | 이번 검색에만 YouTube 또는 SoundCloud를 지정합니다. |
+| `ㅁ재생 <음악 링크>` | SoundCloud, YouTube, YouTube Music, Bandcamp, Audiomack의 공개 곡과 개별 곡 주소를 제공하는 목록을 지원합니다. 대기 목록은 최대 50곡입니다. |
+| `ㅁ재생 <Spotify 또는 Apple Music 곡 링크>` | 공개 곡 정보로 기본 검색 서비스에서 후보를 찾습니다. 같은 제목의 다른 곡이 나올 수 있으니 버전을 확인하고 선택하세요. 원본 서비스의 음원이나 재생 목록은 가져오지 않습니다. |
+| `ㅁ재생 https://example.org/song.mp3` | MP3, AAC, OGG, Opus, WAV, FLAC, M4A 파일을 재생합니다. |
+| `ㅁ재생 radio:https://example.org/live` | 인터넷 라디오 스트림을 재생합니다. 이동·배속 변경은 지원하지 않습니다. `/라디오`의 SoundCloud 자동 추천과는 별개입니다. |
+
+직접 오디오와 인터넷 라디오는 공개 HTTPS 서버의 기본 포트(443)에서 리디렉션 없이 `audio/*`로 응답해야 합니다. 서비스 정책이나 접속 지역, 로그인 요구, DRM, 서버 차단에 따라 음원 재생이 제한될 수 있습니다.
+
+곡 길이를 알면 종료 약 12초 전부터 다음 곡 한 건을 준비합니다. 생방송과 외부 직접 오디오 주소는 미리 열지 않습니다. 음성 연결별로 검색 결과는 2분, 스트림 주소는 최대 5분 동안 메모리에서 재사용합니다. 두 종류를 합해 최대 64개까지 보관합니다. `cogs.music.playback`의 DEBUG 로그에서 첫 프레임까지의 시간(`first_mix_ms`), 미리 준비한 곡인지 여부(`preload`), 재생 중 버퍼가 빈 횟수(`underruns`)를 확인할 수 있습니다.
 
 TTS는 Edge TTS의 한국어 음성을 사용하며 API 키 설정은 필요하지 않습니다. 인터넷 연결로 온라인 음성 합성을 이용합니다. TTS를 켠 텍스트 채널에서 봇과 같은 음성 채널에 있는 사용자의 일반 채팅을 읽습니다. `/tts speed`로 사용자별 말하기 속도를 조절할 수 있고 기본값은 +25%입니다. 이모지는 이름으로 읽으며, `/tts skip`은 현재 TTS만 건너뜁니다. 서버 관리 권한이 있는 사용자는 `/tts mute`와 `/tts unmute`로 사용자별 읽기를 제어할 수 있습니다. `ㅁtts 켜기`와 같은 접두사 명령도 지원하며, 스킵 명령은 `ㅁtts스킵`으로 표기를 통일했습니다. 음악과 TTS는 FFmpeg 기반 PCM 믹서로 함께 재생됩니다. 음성 데이터가 도착하는 대로 재생하고, 현재 문장이 끝나기 전에 다음 메시지 한 건을 미리 준비합니다. 말하기 속도와 목소리 설정은 그대로 유지됩니다. Edge TTS 서비스 정책이나 가용성 변경에 따라 동작이 달라질 수 있습니다.
 
@@ -152,7 +165,7 @@ Render 무료 플랜은 디스크가 휘발성이라 재시작마다 파일이 �
 1. 이 폴더를 GitHub 저장소로 push
 2. Render 대시보드 → **New → Blueprint** → 저장소 선택 (`render.yaml` 자동 인식). Blueprint는 봇과 음악 재생에 필요한 FFmpeg를 포함한 단일 `melonsoda` 서비스를 만듭니다.
 3. `DISCORD_TOKEN`, `MONGODB_URI` 입력 → 배포
-4. 배포가 끝나면 음성 채널에서 `ㅁ입장` 후 `ㅁ재생 <검색어>` 또는 SoundCloud 링크로 재생하세요. `ㅁ재생` 명령과 함께 음악 파일을 첨부하면 첨부 파일을 재생합니다.
+4. 배포가 끝나면 음성 채널에서 `ㅁ입장` 후 `ㅁ재생 <검색어>` 또는 음악 링크로 재생하세요. `ㅁ재생` 명령과 함께 음악 파일을 첨부하면 첨부 파일을 재생합니다.
 
 ### 24시간 깨어 있게 하기
 
@@ -180,7 +193,7 @@ copy .env.example .env
 ```bash
 python main.py
 ```
-로컬 음악 재생에는 FFmpeg가 설치되어 있어야 합니다. macOS는 `brew install ffmpeg`, Debian/Ubuntu는 `sudo apt install ffmpeg`로 설치할 수 있습니다. Render에서는 Docker 이미지에 FFmpeg가 포함됩니다.
+로컬 음악 재생에는 FFmpeg가 설치되어 있어야 합니다. macOS는 `brew install ffmpeg`, Debian/Ubuntu는 `sudo apt install ffmpeg`로 설치할 수 있습니다. YouTube 재생에는 [yt-dlp의 JavaScript 실행 환경 안내](https://github.com/yt-dlp/yt-dlp/wiki/EJS)에 따라 Deno를 설치하세요. Docker 이미지에는 FFmpeg와 Deno가 포함됩니다.
 
 ## 구조
 
@@ -198,7 +211,7 @@ utils/monthly.py   한국 시간 기준 월간 기록
 cogs/library.py    개인 플레이리스트, 서버 효과음
 cogs/quiz.py       음악 퀴즈
 utils/achievements.py 게임 전적과 업적 카드
-cogs/music/        서버별 SoundCloud 검색 및 직접 재생
+cogs/music/        서버별 음악 검색 및 직접 재생
 Dockerfile         봇과 FFmpeg를 포함한 단일 서비스 이미지
 utils/storage.py   MongoDB / JSON 저장소
 ```
@@ -209,6 +222,8 @@ utils/storage.py   MongoDB / JSON 저장소
 |---|---|
 | `cogs/music/__init__.py` | Discord 명령어, 음성 연결, 서버별 플레이어 관리 |
 | `cogs/music/models.py` | 곡 정보와 재생 상태 |
+| `cogs/music/providers.py` | 사이트 판별, 검색 서비스 선택, Spotify·Apple Music 곡 정보 조회 |
+| `cogs/music/direct.py` | 공개 HTTPS 오디오 연결과 입력 검증 |
 | `cogs/music/soundcloud.py` | yt-dlp 검색 및 스트림 추출 |
 | `cogs/music/playback.py` | FFmpeg 실행, 반복 재생, 재생 종료 처리 |
 | `cogs/music/radio.py` | SoundCloud 추천 곡 선택, 최근 곡 제외, 검색 취소 |

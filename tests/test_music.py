@@ -5,7 +5,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock, patch
 
 from cogs.music.models import GuildPlayer, Track
-from cogs.music.playback import play_loop
+from cogs.music import playback
 
 
 class PlaybackTests(unittest.IsolatedAsyncioTestCase):
@@ -21,9 +21,9 @@ class PlaybackTests(unittest.IsolatedAsyncioTestCase):
             return layer
 
         player.mixer.add.side_effect = consume
-        with patch("cogs.music.playback.discord.FFmpegPCMAudio") as ffmpeg:
+        with patch.object(playback, "_MusicPCM") as ffmpeg:
             ffmpeg.return_value.read.return_value = bytes(3840)
-            await play_loop(player)
+            await playback.play_loop(player)
             self.assertEqual(ffmpeg.call_args.args[0], track.webpage_url)
 
         channel.send.assert_not_awaited()

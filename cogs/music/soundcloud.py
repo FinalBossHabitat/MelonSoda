@@ -2,11 +2,14 @@ from __future__ import annotations
 
 import os
 import re
+import time
+from urllib.parse import parse_qs, urlsplit
 
 import yt_dlp
 from yt_dlp.networking.impersonate import ImpersonateTarget
 
 from .models import MAX_QUEUE, Track
+from .providers import SC_SEARCH, YT_SEARCH, provider
 
 
 def _soundcloud_impersonate_target() -> ImpersonateTarget | None:
@@ -27,16 +30,33 @@ SOUNDCLOUD_IMPERSONATE = _soundcloud_impersonate_target()
 YDL_OPTIONS = {
     "quiet": True,
     "no_warnings": True,
-    "extract_flat": "in_playlist",
     "skip_download": True,
-    **({"impersonate": SOUNDCLOUD_IMPERSONATE} if SOUNDCLOUD_IMPERSONATE else {}),
+    "socket_timeout": 10,
+    "retries": 1,
+    "extractor_retries": 1,
+    "format": "bestaudio/best",
+    "allowed_extractors": ["soundcloud.*", "youtube.*", "bandcamp.*", "audiomack.*"],
+    "js_runtimes": {"deno": {}, "node": {}},
 }
 
 
-def soundcloud_entries(query: str) -> list[dict]:
-    with yt_dlp.YoutubeDL({**YDL_OPTIONS, "playlistend": MAX_QUEUE, "socket_timeout": 10}) as ydl:
-        _seed_soundcloud_client_id(ydl)
-        result = ydl.extract_info(query, download=False)
+def _extract(query, *, playlist):
+    site = provider(query)
+    if not site and not query.startswith((SC_SEARCH, YT_SEARCH)):
+        raise ValueError("지원하지 않는 음악 링크입니다.")
+    options = dict(YDL_OPTIONS, playlistend=MAX_QUEUE if playlist else 1,
+                   noplaylist=not playlist, extract_flat="in_playlist" if playlist else False)
+    soundcloud = site == "SoundCloud" or query.startswith(SC_SEARCH)
+    if soundcloud and SOUNDCLOUD_IMPERSONATE:
+        options["impersonate"] = SOUNDCLOUD_IMPERSONATE
+    with yt_dlp.YoutubeDL(options) as ydl:
+        if soundcloud:
+            _seed_soundcloud_client_id(ydl)
+        return ydl.extract_info(query, download=False)
+
+
+def media_entries(query: str) -> list[dict]:
+    result = _extract(query, playlist=True)
     if not result:
         return []
     if result.get("entries") is not None:
@@ -51,12 +71,9 @@ def _seed_soundcloud_client_id(ydl: yt_dlp.YoutubeDL) -> None:
         ydl.cache.store("soundcloud", "client_id", client_id)
 
 
-def has_soundcloud_client_id() -> bool:
-    return bool(re.fullmatch(r"[0-9a-zA-Z]{32}", os.getenv("SOUNDCLOUD_CLIENT_ID", "").strip()))
-
-
 def track_from_info(info: dict, requester: str) -> Track | None:
-    url = info.get("webpage_url") or info.get("original_url") or info.get("url")
+    url = next((info.get(k) for k in ("webpage_url", "url", "original_url")
+                if provider(info.get(k))), None)
     if not url:
         return None
     return Track(
@@ -65,21 +82,30 @@ def track_from_info(info: dict, requester: str) -> Track | None:
         duration=int(info["duration"]) if info.get("duration") else None,
         requester=requester,
         artwork=info.get("thumbnail"),
+        live=bool(info.get("is_live")),
     )
 
 
 def extract_stream(url: str) -> dict:
-    with yt_dlp.YoutubeDL({
-        "quiet": True,
-        "no_warnings": True,
-        "skip_download": True,
-        "format": "bestaudio/best",
-        **({"impersonate": SOUNDCLOUD_IMPERSONATE} if SOUNDCLOUD_IMPERSONATE else {}),
-    }) as ydl:
-        _seed_soundcloud_client_id(ydl)
-        info = ydl.extract_info(url, download=False)
+    info = _extract(url, playlist=False)
     if info and info.get("entries"):
         info = next((entry for entry in info["entries"] if entry), None)
-    if not info or not info.get("url"):
-        raise RuntimeError("SoundCloud 오디오 주소를 찾지 못했어요.")
+    if not info or not (info.get("url") or "").startswith(("http://", "https://")):
+        raise RuntimeError("오디오 주소를 찾지 못했어요.")
     return info
+
+
+def cache_stream(cache, url, info):
+    """Keep signed streams briefly, with a margin before advertised expiry."""
+    stream = info.get("url") or ""
+    if not provider(url) or info.get("is_live") or not stream.startswith(("http://", "https://")):
+        return
+    if info.get("_type") in ("url", "url_transparent", "playlist") or url == stream:
+        return
+    ttl = 300
+    for name, values in parse_qs(urlsplit(stream).query).items():
+        if name.lower() in ("exp", "expire", "expires") and values[0].isdigit():
+            ttl = min(ttl, int(values[0]) - time.time() - 30)
+    if ttl > 0:
+        keys = ("url", "webpage_url", "http_headers", "thumbnail", "protocol", "ext", "duration")
+        cache.put(("stream", url), {k: info.get(k) for k in keys}, ttl)
