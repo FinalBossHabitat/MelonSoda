@@ -18,7 +18,7 @@ from .playback import play_loop
 from .radio import cancel_lookup, set_radio
 from .soundcloud import media_entries, track_from_info, cache_stream
 from .providers import SEARCH_RESULTS, default_site, is_youtube, match_query, route, search_query, youtube_failure
-from .views import SearchView, queue_pages
+from .views import SearchView, blocked_video_view, queue_pages
 
 log = logging.getLogger(__name__)
 SITE_NAMES = {"youtube": "YouTube", "soundcloud": "SoundCloud"}
@@ -243,7 +243,9 @@ class Music(commands.Cog):
             reason = youtube_failure(exc) if is_youtube(search) else None
             log.warning("음악 검색 실패 guild=%s kind=%s error=%s reason=%s",
                         ctx.guild.id, kind, type(exc).__name__, reason)
-            await ctx.reply(reason or "음악을 찾지 못했어요. 공개 곡 링크나 다른 검색어를 사용해 주세요.", mention_author=False)
+            view = blocked_video_view(player, ctx.author.id, search, exc)
+            await ctx.reply(reason or "음악을 찾지 못했어요. 공개 곡 링크나 다른 검색어를 사용해 주세요.",
+                            mention_author=False, view=view)
             return
         except Exception as exc:
             log.warning("음악 처리 실패 guild=%s error=%s", ctx.guild.id, type(exc).__name__)

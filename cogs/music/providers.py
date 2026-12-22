@@ -134,6 +134,20 @@ def is_youtube(query):
     return bool(query and (query.startswith(YT_SEARCH) or provider(query) in ("YouTube", "YouTube Music")))
 
 
+def youtube_blocked(exc):
+    message = str(exc).lower()
+    return any(term in message for term in ("sign in", "not a bot", "http error 403", "http error 429"))
+
+
+def youtube_title(video_id):
+    if not re.fullmatch(r"[A-Za-z0-9_-]{11}", video_id):
+        raise ValueError("Invalid video ID")
+    data = _json("www.youtube.com", "/oembed", {
+        "url": f"https://www.youtube.com/watch?v={video_id}", "format": "json",
+    })
+    return (data.get("title") or "").strip()
+
+
 def youtube_failure(exc):
     """Report the cause without exposing request URLs, cookies or raw errors."""
     message = str(exc).lower()
@@ -143,8 +157,10 @@ def youtube_failure(exc):
         return "봇 서버에서 YouTube 주소를 확인하지 못했어요. 서버의 DNS 연결을 확인해 주세요."
     if "private video" in message or "video unavailable" in message or "not available in your country" in message:
         return "현재 봇 서버에서 볼 수 없는 YouTube 영상이에요. 공개 상태와 지역 제한을 확인해 주세요."
-    if any(term in message for term in ("sign in", "not a bot", "http error 403", "http error 429")):
-        return "YouTube가 봇 서버의 요청을 제한하거나 로그인을 요구했어요. 잠시 후 다시 시도해 주세요."
+    if "not a bot" in message:
+        return "YouTube가 봇 서버에 로그인 인증을 요구해 재생할 수 없어요."
+    if youtube_blocked(exc):
+        return "YouTube가 봇 서버의 요청을 제한하거나 로그인을 요구했어요."
     if "format" in message or "javascript" in message:
         return "YouTube에서 재생 가능한 음원을 받지 못했어요. 운영자는 yt-dlp와 Deno 설치를 확인해 주세요."
     return "YouTube에서 정보를 불러오지 못했어요. 잠시 후 다시 시도하거나 다른 공개 영상을 선택해 주세요."

@@ -16,7 +16,7 @@ import yt_dlp
 from audio.mixer import AudioMixer, MixerLayer
 from audio.pcm import FRAME_BYTES, SILENCE
 from cogs.library import snapshot
-from cogs.music import Music, playback, providers
+from cogs.music import Music, playback, providers, views
 from cogs.music.direct import AudioReader, open_audio
 from cogs.music.models import GuildPlayer, MediaCache, Track
 from cogs.music.soundcloud import YDL_OPTIONS, cache_stream, media_entries, track_from_info
@@ -265,3 +265,47 @@ class PipelineTests(unittest.IsolatedAsyncioTestCase):
             await task
         self.assertEqual(fetch.await_count, 2)
         self.assertFalse(self.player.queue)
+
+    async def test_blocked_link_offers_requester_only_soundcloud_choices(self):
+        cog = Music(NS(storage=None))
+        cog.players[1] = self.player
+        cog._ensure_voice = AsyncMock(return_value=True)
+        cog._enqueue = AsyncMock()
+        user = Mock(spec=discord.Member, id=5, display_name="A", voice=NS(channel=self.player.voice.channel))
+        ctx = NS(guild=NS(id=1), author=user, reply=AsyncMock(), defer=AsyncMock(),
+                 message=NS(attachments=[]), interaction=None)
+        blocked = yt_dlp.utils.DownloadError("Sign in to confirm you’re not a bot")
+        url = "https://www.youtube.com/watch?v=jLcXZpYdJkk"
+        with patch.object(asyncio, "to_thread", new=AsyncMock(side_effect=blocked)), self.assertLogs(level="WARNING"):
+            await Music.play.callback(cog, ctx, query=url)
+        view = ctx.reply.await_args.kwargs["view"]
+        self.assertEqual(view.children[1].url, url)
+        interaction = NS(client=Mock(), user=NS(id=7), response=AsyncMock(), followup=AsyncMock())
+        interaction.client.get_cog.return_value = cog
+        await view.search.callback(interaction)
+        interaction.response.send_message.assert_awaited_once()
+        interaction.user = user
+        entries = [{"title": "던질까 말까", "url": "https://soundcloud.com/user/song"}]
+        with patch.object(asyncio, "to_thread", new=AsyncMock(side_effect=[
+                "[트니트니] 던질까 말까!? 찌리찌리 원곡! l 유튜브 핫 동영상!", entries])) as fetch:
+            await view.search.callback(interaction)
+            self.assertEqual(fetch.await_args_list[0].args[1], "jLcXZpYdJkk")
+            self.assertEqual(fetch.await_args_list[1].args[1], "scsearch5:던질까 말까")
+        choices = interaction.followup.send.await_args.kwargs["view"]
+        self.assertEqual(choices.children[0].results[0].platform, "SoundCloud")
+        cog._enqueue.assert_not_awaited()
+        self.assertIsNone(views.blocked_video_view(self.player, 5, url, TimeoutError()))
+
+    async def test_challenged_preload_does_not_repeat_lookup(self):
+        track = Track("Title", "https://www.youtube.com/watch?v=WwA6hEuUJnE", 30, "A", requester_id=5)
+        self.player.queue.append(track)
+        preload = playback._Preload(self.player)
+        preload.track, preload.speed, preload.mixer = track, self.player.speed, self.mixer
+        error = yt_dlp.utils.DownloadError("Sign in to confirm you’re not a bot")
+        with patch.object(playback, "_resolve", new=AsyncMock(side_effect=error)) as resolve, self.assertLogs(level="WARNING"):
+            preload.task = asyncio.create_task(preload._prepare())
+            await playback._play_queue(self.player, preload)
+            resolve.assert_awaited_once()
+        view = self.player.text_channel.send.await_args.kwargs["view"]
+        self.assertEqual(view.title, "Title")
+        self.assertEqual(view.requester_id, 5)

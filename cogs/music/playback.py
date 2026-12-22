@@ -14,7 +14,8 @@ from .models import GuildPlayer
 from .radio import permalink, start_radio
 from .soundcloud import extract_stream, cache_stream
 from .direct import open_audio
-from .providers import is_youtube, youtube_failure
+from .providers import is_youtube, youtube_blocked, youtube_failure
+from .views import blocked_video_view
 
 log = logging.getLogger(__name__)
 
@@ -136,6 +137,9 @@ class _Preload:
             self.source = _AudioFrameProbe(stream_source(self.info, 0, self.speed))
             self.layer = self.mixer.add(self.source, asyncio.get_running_loop(), paused=True)
         except Exception as exc:
+            if is_youtube(self.track.webpage_url) and isinstance(exc, DownloadError) and youtube_blocked(exc):
+                # Do not repeat an already challenged request on queue handoff.
+                return exc
             log.debug("Music preload failed guild=%s error=%s", player.guild_id, type(exc).__name__)
 
     def discard(self):
@@ -170,7 +174,10 @@ class _Preload:
     async def take(self, track, start):
         if (self.track is track and not start and self.speed == self.player.speed
                 and self.mixer is self.player.mixer):
-            await self.task
+            blocked = await self.task
+            if blocked and not self.player.skipped:
+                self.discard()
+                raise blocked
             if (self.layer and not self.layer.stopped.is_set() and not self.player.skipped
                     and self.mixer is self.player.mixer):
                 layer = self.layer
@@ -276,9 +283,11 @@ async def _play_queue(player, preload):
                 reason = youtube_failure(exc)
             else:
                 reason = "주소나 공개 상태를 확인해 주세요."
+            view = blocked_video_view(player, track.requester_id, track.webpage_url, exc, track.title)
             try:
                 await player.text_channel.send(
-                    f"⚠️ **{discord.utils.escape_mentions(track.title[:160])}** ({track.platform}) 재생 실패. {reason}")
+                    f"⚠️ **{discord.utils.escape_mentions(track.title[:160])}** ({track.platform}) 재생 실패. {reason}",
+                    view=view)
             except discord.HTTPException:
                 pass
         else:
