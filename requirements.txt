@@ -5,5 +5,5 @@ edge-tts>=7.4.2,<8
 Pillow>=10.4
 motor>=3.5
 python-dotenv>=1.0
-yt-dlp[default,curl-cffi]>=2026.11.23
+yt-dlp[default,curl-cffi]>=2026.12.12
 audioop-lts; python_version >= "3.13"

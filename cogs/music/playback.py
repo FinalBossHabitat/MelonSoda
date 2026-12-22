@@ -14,7 +14,7 @@ from .models import GuildPlayer
 from .radio import permalink, start_radio
 from .soundcloud import extract_stream, cache_stream
 from .direct import open_audio
-from .providers import is_youtube, youtube_blocked, youtube_failure
+from .providers import EmptyAudioStream, is_youtube, youtube_blocked, youtube_failure
 from .views import blocked_video_view
 
 log = logging.getLogger(__name__)
@@ -271,7 +271,7 @@ async def _play_queue(player, preload):
                     player.queue.appendleft(track)
                     player.seek_position, player.resuming = start_position, resume
                     continue
-                raise RuntimeError("오디오 스트림에서 프레임을 받지 못했어요.")
+                raise EmptyAudioStream("오디오 스트림에서 프레임을 받지 못했어요.")
         except asyncio.CancelledError:
             raise
         except Exception as exc:
@@ -279,6 +279,8 @@ async def _play_queue(player, preload):
                         player.guild_id, track.platform, type(exc).__name__)
             if isinstance(exc, DownloadError) and "DRM" in str(exc):
                 reason = "DRM 보호 곡이에요."
+            elif is_youtube(track.webpage_url) and isinstance(exc, EmptyAudioStream):
+                reason = "YouTube 영상은 찾았지만 오디오를 재생할 수 없어요."
             elif is_youtube(track.webpage_url) and isinstance(exc, (DownloadError, TimeoutError)):
                 reason = youtube_failure(exc)
             else:

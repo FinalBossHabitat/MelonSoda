@@ -134,6 +134,10 @@ def is_youtube(query):
     return bool(query and (query.startswith(YT_SEARCH) or provider(query) in ("YouTube", "YouTube Music")))
 
 
+class EmptyAudioStream(RuntimeError):
+    """The stream opened in FFmpeg produced no PCM frames."""
+
+
 def youtube_blocked(exc):
     message = str(exc).lower()
     return any(term in message for term in ("sign in", "not a bot", "http error 403", "http error 429"))

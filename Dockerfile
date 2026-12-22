@@ -19,6 +19,7 @@ WORKDIR /app
 COPY --from=deno /deno /usr/local/bin/deno
 COPY requirements.txt ./
 RUN pip install --no-cache-dir -r requirements.txt
+RUN deno --version && python -m yt_dlp --version && python -c "import yt_dlp_ejs" && python -m pip check
 COPY . .
 COPY --from=mixer /build/audio/_pcm*.so ./audio/
 

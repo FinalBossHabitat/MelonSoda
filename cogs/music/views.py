@@ -9,7 +9,7 @@ import discord
 from discord.ext import commands
 
 from .models import GuildPlayer, Track, format_duration
-from .providers import SC_SEARCH, SEARCH_RESULTS, YT_SEARCH, is_youtube, youtube_blocked, youtube_title
+from .providers import EmptyAudioStream, SC_SEARCH, SEARCH_RESULTS, YT_SEARCH, is_youtube, youtube_blocked, youtube_title
 from .soundcloud import media_entries, track_from_info
 
 if TYPE_CHECKING:
@@ -89,7 +89,9 @@ class SearchView(discord.ui.View):
 
 
 def blocked_video_view(player, requester_id, query, exc, title=None):
-    if not requester_id or not is_youtube(query) or not youtube_blocked(exc):
+    if not requester_id or not is_youtube(query):
+        return None
+    if not (youtube_blocked(exc) or isinstance(exc, EmptyAudioStream)):
         return None
     video_id = None
     if query.startswith(YT_SEARCH):

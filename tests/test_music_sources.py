@@ -309,3 +309,26 @@ class PipelineTests(unittest.IsolatedAsyncioTestCase):
         view = self.player.text_channel.send.await_args.kwargs["view"]
         self.assertEqual(view.title, "Title")
         self.assertEqual(view.requester_id, 5)
+
+    async def test_youtube_empty_audio_after_cache_refresh_offers_fallback(self):
+        url = "https://www.youtube.com/watch?v=jLcXZpYdJkk"
+        self.player.queue.append(Track("Song", url, 60, "listener", requester_id=7))
+        cache_stream(self.player.media, url, {"url": "https://example.org/old"})
+        fetch = self.enterContext(patch.object(asyncio, "to_thread",
+                                               new=AsyncMock(return_value={"url": "https://example.org/new"})))
+        create = self.enterContext(patch.object(playback, "stream_source"))
+        create.side_effect = lambda *args: Mock(read=Mock(return_value=b""))
+        with self.assertLogs(level="WARNING"):
+            async with asyncio.timeout(3):
+                task = asyncio.create_task(playback.play_loop(self.player))
+                while not task.done():
+                    self.mixer.read()
+                    await asyncio.sleep(0.002)
+                await task
+        fetch.assert_awaited_once()
+        self.assertEqual(create.call_count, 2)
+        self.player.text_channel.send.assert_awaited_once()
+        sent = self.player.text_channel.send.await_args
+        self.assertIn("영상은 찾았지만", sent.args[0])
+        self.assertEqual(sent.kwargs["view"].video_id, "jLcXZpYdJkk")
+        self.assertEqual(sent.kwargs["view"].requester_id, 7)
