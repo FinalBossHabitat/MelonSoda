@@ -7,10 +7,13 @@ import logging
 import re
 import subprocess
 import threading
+import time
 import unicodedata
+from collections import Counter, OrderedDict
 from contextlib import aclosing
 from typing import Literal
 
+import aiohttp
 import discord
 import edge_tts
 from discord import app_commands
@@ -42,20 +45,33 @@ def describe_voice(prefs):
             f" · 속도 **{prefs.get('rate', DEFAULT_RATE):+d}%** · 발음 {len(prefs.get('words', {}))}개")
 
 
+MAX_PENDING = 20
+CACHE_ENTRIES = 32
+CACHE_FRAMES = 100  # Two seconds per phrase, under 12 MiB of cached PCM total.
+CACHE_TTL = 300
 PREFETCH_BYTES = 64 * 1024
 CUSTOM_EMOJI_RE = re.compile(r"<a?:([A-Za-z0-9_]+):\d+>")
+
+
+class _CachedAudio(discord.AudioSource):
+    def __init__(self, frames):
+        self._frames = iter(frames)
+
+    def read(self):
+        return next(self._frames, b"")
 
 
 class _StreamingPCMAudio(discord.AudioSource):
     """Decode Edge's known MP3 stream as soon as the first packets arrive."""
 
     def __init__(self) -> None:
+        self.frames: list[bytes] | None = []
         self._closed = threading.Event()
         self._cleanup_lock = threading.Lock()
         self._process = subprocess.Popen(
             [
                 "ffmpeg", "-nostdin", "-loglevel", "error",
-                "-f", "mp3", "-probesize", "32", "-analyzeduration", "1", "-i", "pipe:0",
+                "-threads", "1", "-f", "mp3", "-probesize", "32", "-analyzeduration", "1", "-i", "pipe:0",
                 "-f", "s16le", "-ar", "48000", "-ac", "2", "-flush_packets", "1", "pipe:1",
             ],
             stdin=subprocess.PIPE, stdout=subprocess.PIPE,
@@ -79,7 +95,21 @@ class _StreamingPCMAudio(discord.AudioSource):
         if self._closed.is_set():
             return b""
         frame = self._process.stdout.read(FRAME_BYTES)
-        return frame.ljust(FRAME_BYTES, b"\0") if frame else b""
+        if not frame:
+            self._process.wait()
+            return b""
+        frame = frame.ljust(FRAME_BYTES, b"\0")
+        if self.frames is not None:
+            if len(self.frames) < CACHE_FRAMES:
+                self.frames.append(frame)
+            else:
+                self.frames = None
+        return frame
+
+    def completed_frames(self):
+        if self.frames and self._process.returncode == 0:
+            return tuple(self.frames)
+        return ()
 
     def cleanup(self) -> None:
         process = getattr(self, "_process", None)
@@ -111,6 +141,9 @@ class TextToSpeech(commands.Cog):
         # one stream in flight, which can prepare audio during the previous tail.
         self._synthesis_semaphore = asyncio.Semaphore(2)
         self._cache_locks: dict[int, asyncio.Lock] = {}
+        self._connector = None
+        self._pending = Counter()
+        self._phrases = OrderedDict()
         self._tasks: set[asyncio.Task] = set()
         self._guild_locks: dict[int, asyncio.Lock] = {}
         self._active_layers: dict[int, MixerLayer] = {}
@@ -183,6 +216,7 @@ class TextToSpeech(commands.Cog):
 
     async def cog_load(self) -> None:
         self.bot.tree.add_command(self.slash_group)
+        self._connector = aiohttp.TCPConnector(ttl_dns_cache=60)
 
     async def _can_toggle(self, guild, member) -> bool:
         player = await self._get_music_player(guild.id)
@@ -439,9 +473,36 @@ class TextToSpeech(commands.Cog):
             content = content[:MAX_TEXT_LENGTH]
         content = content.replace("@everyone", "everyone").replace("@here", "here")
         content = self._spoken_text(content)
+        guild_id = message.guild.id
+        if self._pending[guild_id] >= MAX_PENDING:
+            log.debug("TTS queue full guild=%s", guild_id)
+            return
         task = asyncio.create_task(self._synthesize_and_play(message, player, content))
+        self._pending[guild_id] += 1
+        task.add_done_callback(lambda _: self._release_slot(guild_id))
         self._tasks.add(task)
         task.add_done_callback(self._tasks.discard)
+
+    def _release_slot(self, guild_id):
+        self._pending[guild_id] -= 1
+        if not self._pending[guild_id]:
+            del self._pending[guild_id]
+
+    def _cached_frames(self, key):
+        entry = self._phrases.get(key)
+        if entry:
+            self._phrases.move_to_end(key)
+            return entry[1]
+        return None
+
+    def _remember(self, key, frames):
+        if key in self._phrases:
+            self._phrases.pop(key)[0].cancel()
+        elif len(self._phrases) >= CACHE_ENTRIES:
+            _, (expiry, _) = self._phrases.popitem(last=False)
+            expiry.cancel()
+        expiry = asyncio.get_running_loop().call_later(CACHE_TTL, self._phrases.pop, key, None)
+        self._phrases[key] = (expiry, frames)
 
     async def _eligible(self, message, player, mixer):
         guild_id = message.guild.id
@@ -478,11 +539,13 @@ class TextToSpeech(commands.Cog):
         mixer = player.mixer
         if not isinstance(mixer, AudioMixer):
             return
+        started = time.monotonic()
         source = layer = None
         try:
             # Once all input is decoded or in the pipe, let the next request
             # begin while the mixer finishes playing the current utterance.
             async with self._guild_locks.setdefault(guild_id, asyncio.Lock()):
+                acquired = time.monotonic()
                 if not await self._eligible(message, player, mixer):
                     return
                 users = await self._user_settings(guild_id)
@@ -492,29 +555,58 @@ class TextToSpeech(commands.Cog):
                 pitch = max(-30, min(30, int(prefs.get("pitch", 0))))
                 rate = max(MIN_RATE, min(MAX_RATE, int(prefs.get("rate", DEFAULT_RATE))))
                 previous = self._active_layers.get(guild_id)
-                communicate = edge_tts.Communicate(
-                    text, voice, rate=f"{rate:+d}%", pitch=f"{pitch:+d}Hz",
-                    max_retries=1, retry_delay=0.2,
-                )
-                chunks = self._audio_chunks(communicate, previous, message, player, mixer)
-                async with aclosing(chunks):
-                    async for data in chunks:
-                        if layer is None:
-                            if previous:
-                                await previous.finished.wait()
-                            if not await self._eligible(message, player, mixer):
-                                return
-                            source = _StreamingPCMAudio()
-                            layer = mixer.add(source, asyncio.get_running_loop(), speech=True)
-                            self._active_layers[guild_id] = layer
-                            self._active_tasks[guild_id] = asyncio.current_task()
-                            if not player.voice.is_playing() and not player.voice.is_paused():
-                                player.voice.play(mixer)
-                        await asyncio.to_thread(source.write, data)
-                if layer is None:
-                    return
-                await asyncio.to_thread(source.finish_input)
+                key = (guild_id, text, voice, rate, pitch)
+                frames = self._cached_frames(key)
+                loop = asyncio.get_running_loop()
+
+                async def start_playback():
+                    nonlocal layer
+                    if previous:
+                        await previous.finished.wait()
+                    if not await self._eligible(message, player, mixer):
+                        return False
+                    layer = mixer.add(source, loop, speech=True)
+                    self._active_layers[guild_id] = layer
+                    self._active_tasks[guild_id] = asyncio.current_task()
+                    if not player.voice.is_playing() and not player.voice.is_paused():
+                        player.voice.play(mixer)
+                    return True
+
+                if frames:
+                    source = _CachedAudio(frames)
+                    if not await start_playback():
+                        return
+                else:
+                    communicate = edge_tts.Communicate(
+                        text, voice, rate=f"{rate:+d}%", pitch=f"{pitch:+d}Hz",
+                        max_retries=1, retry_delay=0.2, connector=self._connector,
+                    )
+                    chunks = self._audio_chunks(communicate, previous, message, player, mixer)
+                    async with aclosing(chunks):
+                        async for data in chunks:
+                            if layer is None:
+                                source = _StreamingPCMAudio()
+                                # Prime the decoder while the prior layer drains.
+                                # Keep this write small until a reader is attached.
+                                if previous and not previous.finished.is_set():
+                                    await asyncio.to_thread(source.write, data[:1152])
+                                    data = data[1152:]
+                                if not await start_playback():
+                                    return
+                            if data:
+                                await asyncio.to_thread(source.write, data)
+                    if layer is None:
+                        return
+                    await asyncio.to_thread(source.finish_input)
             await layer.finished.wait()
+            if not frames and layer.exhausted.is_set():
+                decoded = source.completed_frames()
+                if decoded and len(decoded) == layer.played_frames:
+                    self._remember(key, decoded)
+            if layer.first_mix is not None:
+                log.debug("TTS guild=%s cache=%s queue_ms=%.1f first_mix_ms=%.1f",
+                          guild_id, bool(frames), (acquired - started) * 1000,
+                          (layer.first_mix - started) * 1000)
         except Exception as exc:
             log.warning("TTS 생성 또는 재생 실패 guild=%s error=%s", guild_id, type(exc).__name__,
                         exc_info=log.isEnabledFor(logging.DEBUG))
@@ -529,12 +621,17 @@ class TextToSpeech(commands.Cog):
                 self._active_tasks.pop(guild_id, None)
 
     async def cog_unload(self) -> None:
-        self.bot.tree.remove_command(self.slash_group.name, type=self.slash_group.type)
+        self.bot.tree.remove_command(self.slash_group.name)
         tasks = list(self._tasks)
         for task in tasks:
             task.cancel()
         if tasks:
             await asyncio.gather(*tasks, return_exceptions=True)
+        for expiry, _ in self._phrases.values():
+            expiry.cancel()
+        self._phrases.clear()
+        if self._connector is not None:
+            await self._connector.close()
 
 
 async def setup(bot: commands.Bot) -> None:

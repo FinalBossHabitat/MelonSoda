@@ -163,7 +163,8 @@ class Releases(unittest.IsolatedAsyncioTestCase):
         async def stream():
             yield {"type": "audio", "data": b"audio"}
 
-        layer = Mock(finished=asyncio.Event())
+        layer = Mock(finished=asyncio.Event(), first_mix=None)
+        layer.exhausted.is_set.return_value = False
         layer.finished.set()
         with patch("cogs.tts.edge_tts.Communicate") as synth, patch.object(tts_module, "_StreamingPCMAudio"), \
                 patch("cogs.tts.asyncio.to_thread", new=AsyncMock()), \

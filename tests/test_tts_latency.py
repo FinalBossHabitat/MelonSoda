@@ -92,7 +92,8 @@ class PipelineTests(unittest.IsolatedAsyncioTestCase):
         ready = asyncio.Event()
 
         def add(source, loop, speech):
-            layer = Mock(finished=asyncio.Event())
+            layer = Mock(finished=asyncio.Event(), first_mix=None)
+            layer.exhausted.is_set.return_value = False
             self.layers.append(layer)
             return layer
 
@@ -129,3 +130,100 @@ class PipelineTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(len(self.layers), 2)
                 self.assertFalse(self.cog._active_layers)
                 self.assertFalse(self.cog._active_tasks)
+
+    @unittest.skipUnless(shutil.which("ffmpeg"), "FFmpeg unavailable")
+    async def test_replay_skips_network_and_decoder_and_preserves_pcm(self):
+        mp3 = subprocess.check_output([
+            "ffmpeg", "-v", "error", "-f", "lavfi", "-i", "sine=duration=0.25",
+            "-ar", "24000", "-b:a", "48k", "-f", "mp3", "pipe:1",
+        ], timeout=5)
+
+        async def stream():
+            yield {"type": "audio", "data": mp3}
+
+        async def play():
+            task = asyncio.create_task(self.cog._synthesize_and_play(self.msg, self.player, "안녕"))
+            audio = []
+            async with asyncio.timeout(3):
+                while not task.done():
+                    layer = self.cog._active_layers.get(1)
+                    before = layer.played_frames if layer else 0
+                    frame = self.player.mixer.read()
+                    if layer and layer.played_frames > before:
+                        audio.append(frame)
+                    await asyncio.sleep(0.001)
+                await task
+            return audio
+
+        with patch.object(tts.edge_tts, "Communicate", side_effect=lambda *a, **kw: NS(stream=stream)) as synth, \
+                self.assertLogs(tts.log, level="DEBUG") as logs:
+            first = await play()
+            self.assertTrue(any(map(any, first)))
+            with patch.object(tts, "_StreamingPCMAudio") as decoder:
+                self.assertEqual(await play(), first)
+                decoder.assert_not_called()
+            self.assertEqual(synth.call_count, 1)
+            self.cog._user_cache[1]["2"]["rate"] += 1
+            await play()
+            self.assertEqual(synth.call_count, 2)
+        self.assertTrue(any("cache=True" in line and "first_mix_ms=" in line for line in logs.output))
+
+    async def test_cache_eviction_expiry_and_connector_shutdown(self):
+        self.cog.bot.tree = Mock()
+        await self.cog.cog_load()
+        self.addAsyncCleanup(self.cog._connector.close)
+        with patch.object(tts, "CACHE_ENTRIES", 2), patch.object(tts, "CACHE_TTL", 0.02):
+            for key in (1, 2):
+                self.cog._remember(key, (b"pcm",))
+            self.assertTrue(self.cog._cached_frames(1))
+            self.cog._remember(3, (b"pcm",))
+            self.assertIsNone(self.cog._cached_frames(2))
+            await asyncio.sleep(0.04)
+            self.assertFalse(self.cog._phrases)
+        await self.cog.cog_unload()
+        self.assertTrue(self.cog._connector.closed)
+
+    async def test_burst_is_bounded_and_cancellation_releases_slots(self):
+        self.cog.bot.command_prefix = "!"
+        self.msg.content = "hello"
+        self.msg.author.bot = False
+        self.msg.guild.get_member = Mock(return_value=NS(voice=self.player.voice))
+        self.cog._get_music_player = AsyncMock(return_value=self.player)
+        with patch.object(tts, "MAX_PENDING", 2):
+            for _ in range(5):
+                await self.cog.on_message(self.msg)
+            self.assertEqual(len(self.cog._tasks), 2)
+            for task in self.cog._tasks:
+                task.cancel()
+            await asyncio.gather(*self.cog._tasks, return_exceptions=True)
+            self.assertFalse(self.cog._pending)
+
+    async def test_skip_cached_audio_preserves_next_message(self):
+        for text in ("first", "second"):
+            key = (1, text, tts.DEFAULT_VOICE, 18, 0)
+            self.cog._remember(key, (bytes([len(text)]) * FRAME_BYTES,))
+        self.cog._get_music_player = AsyncMock(return_value=self.player)
+        responder = NS(author=self.msg.author, reply=AsyncMock())
+        async with asyncio.timeout(3):
+            first, second = [
+                asyncio.create_task(self.cog._synthesize_and_play(self.msg, self.player, text))
+                for text in ("first", "second")
+            ]
+            while 1 not in self.cog._active_layers:
+                await asyncio.sleep(0)
+            await self.cog._skip_tts(self.msg.guild, responder)
+            with self.assertRaises(asyncio.CancelledError):
+                await first
+            while not second.done():
+                frame = self.player.mixer.read()
+                if any(frame):
+                    self.assertEqual(frame, b"\x06" * FRAME_BYTES)
+                    break
+                await asyncio.sleep(0.001)
+            else:
+                self.fail("second message never played")
+            while not second.done():
+                self.player.mixer.read()
+                await asyncio.sleep(0.001)
+            await second
+        self.assertFalse(self.cog._active_layers)

@@ -7,6 +7,7 @@ import audioop
 import logging
 import queue
 import threading
+import time
 from dataclasses import dataclass, field
 
 import discord
@@ -29,6 +30,7 @@ class MixerLayer:
     speech: bool = False
     effect: bool = False
     played_frames: int = 0
+    first_mix: float | None = None
     _cleanup_lock: threading.Lock = field(default_factory=threading.Lock)
     _cleaned: bool = False
 
@@ -119,8 +121,13 @@ class AudioMixer(discord.AudioSource):
                 if layer.exhausted.is_set() and layer.frames.empty():
                     self.remove(layer)
                 continue
+            if layer.speech and not layer.played_frames:
+                layer.first_mix = time.monotonic()
             layer.played_frames += 1
             ready.append((layer, frame))
+            # Release the next utterance on the last frame, saving a silent tick.
+            if layer.speech and layer.exhausted.is_set() and layer.frames.empty():
+                self.remove(layer)
             if layer.speech and self.speech_volume and audioop.rms(frame, 2) > 80:
                 speaking = True
 
