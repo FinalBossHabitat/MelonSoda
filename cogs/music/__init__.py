@@ -17,10 +17,13 @@ from .models import MAX_QUEUE, GuildPlayer, Track
 from .playback import play_loop
 from .radio import cancel_lookup, set_radio
 from .soundcloud import media_entries, track_from_info, cache_stream
-from .providers import SEARCH_RESULTS, match_query, route
+from .providers import SEARCH_RESULTS, default_site, is_youtube, match_query, route, search_query, youtube_failure
 from .views import SearchView, queue_pages
 
 log = logging.getLogger(__name__)
+SITE_NAMES = {"youtube": "YouTube", "soundcloud": "SoundCloud"}
+SITE_ALIASES = {"yt": "youtube", "유튜브": "youtube", "sc": "soundcloud",
+                "사운드클라우드": "soundcloud", "기본값": "reset"}
 
 
 class VoiceChannelRequired(commands.CheckFailure):
@@ -31,6 +34,7 @@ class Music(commands.Cog):
     def __init__(self, bot: commands.Bot) -> None:
         self.bot = bot
         self.players: dict[int, GuildPlayer] = {}
+        self._search_sites: dict[str, str] = {}
 
     def _player(self, ctx: commands.Context) -> GuildPlayer:
         player = self.players.get(ctx.guild.id)
@@ -42,6 +46,8 @@ class Music(commands.Cog):
     async def cog_check(self, ctx: commands.Context) -> bool:
         if not ctx.guild:
             raise commands.NoPrivateMessage()
+        if getattr(ctx, "command", None) is self.search_site:
+            return True
         player = self.players.get(ctx.guild.id)
         if player and player.voice and player.voice.is_connected() and not player.can_control(ctx.author):
             raise VoiceChannelRequired(SAME_CHANNEL)
@@ -123,6 +129,40 @@ class Music(commands.Cog):
         if await self._ensure_voice(ctx, player):
             await ctx.reply(f"🔊 {player.voice.channel.mention}에 입장했어요.", mention_author=False)
 
+    async def _search_site(self, key):
+        if key not in self._search_sites:
+            data = await self.bot.storage.record(key)
+            site = data.get("site")
+            self._search_sites.setdefault(key, site if site in SITE_NAMES else default_site())
+        return self._search_sites[key]
+
+    @commands.hybrid_command(name="검색사이트", aliases=["searchsite"], description="이 서버에서 내 음악 검색 사이트를 확인하거나 바꿔요")
+    @commands.guild_only()
+    @discord.app_commands.describe(site="사이트를 선택하세요. 생략하면 현재 설정을 확인해요.")
+    @discord.app_commands.choices(site=[
+        discord.app_commands.Choice(name="YouTube", value="youtube"),
+        discord.app_commands.Choice(name="SoundCloud", value="soundcloud"),
+        discord.app_commands.Choice(name="기본값", value="reset"),
+    ])
+    async def search_site(self, ctx: commands.Context, site: str = ""):
+        await ctx.defer(ephemeral=True)
+        key = f"music_search_{ctx.guild.id}_{ctx.author.id}"
+        site = site.strip().lower()
+        site = SITE_ALIASES.get(site, site)
+        if site:
+            if site not in SITE_NAMES and site != "reset":
+                await ctx.send("YouTube, SoundCloud, 기본값 중에서 선택해 주세요.", ephemeral=True)
+                return
+            async with self.bot.storage.edit_record(key) as data:
+                if site == "reset":
+                    data.pop("site", None)
+                else:
+                    data["site"] = site
+            self._search_sites[key] = default_site() if site == "reset" else site
+        current = await self._search_site(key)
+        await ctx.send(f"이 서버에서 내 기본 검색 사이트는 **{SITE_NAMES[current]}**예요. "
+                       "`/재생`에 검색어를 입력하세요. 링크는 해당 사이트에서 재생해요.", ephemeral=True)
+
     @commands.hybrid_command(name="재생", description="검색어나 음악 링크, 첨부 파일로 재생해요", aliases=["play"])
     @discord.app_commands.describe(query="검색어(yt: 또는 sc:), 음악 링크, radio:HTTPS 주소", audio="첨부할 음악 파일")
     @commands.guild_only()
@@ -163,6 +203,15 @@ class Music(commands.Cog):
         except ValueError as exc:
             await ctx.reply(str(exc), mention_author=False)
             return
+        if kind == "match" or (kind == "search" and not query.strip().lower().startswith(("yt:", "sc:"))):
+            try:
+                site = await self._search_site(f"music_search_{ctx.guild.id}_{ctx.author.id}")
+            except Exception as exc:
+                log.warning("검색 설정 조회 실패 guild=%s error=%s", ctx.guild.id, type(exc).__name__)
+                await ctx.reply("검색 설정을 읽지 못했어요. 검색어 앞에 yt: 또는 sc: 를 붙여 주세요.", mention_author=False)
+                return
+            if kind == "search":
+                search = search_query(query.strip(), site)
         player = self._player(ctx)
         if not await self._ensure_voice(ctx, player):
             return
@@ -174,10 +223,10 @@ class Music(commands.Cog):
                                  ctx.author.display_name, direct_audio=True, external=True, live=kind == "radio")]
             else:
                 if kind == "match":
-                    key = ("match", search)
+                    key = ("match", search, site)
                     search = player.media.get(key)
                     if not search:
-                        search = await asyncio.to_thread(match_query, key[1])
+                        search = await asyncio.to_thread(match_query, key[1], site)
                         player.media.put(key, search, 120)
                 entries = player.media.get(search)
                 if entries is None:
@@ -191,8 +240,10 @@ class Music(commands.Cog):
                         player.media.put(search, entries, 120)
                 results = [track for info in entries if (track := track_from_info(info, ctx.author.display_name))]
         except (DownloadError, TimeoutError, OSError, ValueError) as exc:
-            log.warning("음악 검색 실패 guild=%s error=%s", ctx.guild.id, type(exc).__name__)
-            await ctx.reply("음악을 찾지 못했어요. 공개 곡 링크나 다른 검색어를 사용해 주세요.", mention_author=False)
+            reason = youtube_failure(exc) if is_youtube(search) else None
+            log.warning("음악 검색 실패 guild=%s kind=%s error=%s reason=%s",
+                        ctx.guild.id, kind, type(exc).__name__, reason)
+            await ctx.reply(reason or "음악을 찾지 못했어요. 공개 곡 링크나 다른 검색어를 사용해 주세요.", mention_author=False)
             return
         except Exception as exc:
             log.warning("음악 처리 실패 guild=%s error=%s", ctx.guild.id, type(exc).__name__)
@@ -202,7 +253,8 @@ class Music(commands.Cog):
             await ctx.send(SAME_CHANNEL, ephemeral=True)
             return
         if not results:
-            await ctx.reply("검색 결과가 없어요. 다른 검색어나 음악 링크로 시도해 주세요.", mention_author=False)
+            message = "YouTube에서 재생 가능한 영상을 찾지 못했어요." if is_youtube(search) else "검색 결과가 없어요."
+            await ctx.reply(message + " 다른 검색어나 음악 링크로 시도해 주세요.", mention_author=False)
             return
         if kind in ("site", "file", "radio"):
             if player.quiz_task:

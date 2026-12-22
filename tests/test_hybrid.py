@@ -21,6 +21,9 @@ class HybridTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual({opt["name"] for opt in tree["tts"]["options"]},
                              {"on", "off", "skip", "speed", "settings", "mute", "unmute", "voice", "dictionary"})
             self.assertFalse(tree["목록"]["dm_permission"])
+            site = tree["검색사이트"]["options"][0]
+            self.assertFalse(site.get("required", False))
+            self.assertEqual([choice["value"] for choice in site["choices"]], ["youtube", "soundcloud", "reset"])
             self.assertEqual(int(tree["역할메뉴"]["default_member_permissions"]), discord.Permissions(manage_roles=True).value)
             self.assertIs(bot.get_command("gif"), bot.get_command("움짤"))
             for name, option in (("움짤", "image"), ("거울", "image"), ("재생", "audio")):

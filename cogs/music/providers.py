@@ -44,9 +44,13 @@ def provider(url):
     return None
 
 
-def search_query(text):
+def default_site():
+    return "youtube" if os.getenv("MUSIC_SEARCH_PROVIDER", "").strip().lower() in ("youtube", "yt") else "soundcloud"
+
+
+def search_query(text, site=None):
     prefix, separator, rest = text.partition(":")
-    site = os.getenv("MUSIC_SEARCH_PROVIDER", "soundcloud").lower()
+    site = site or default_site()
     if prefix.lower() in ("yt", "sc") and separator:
         site = prefix.lower()
         text = rest.strip()
@@ -55,17 +59,34 @@ def search_query(text):
     return (YT_SEARCH if site in ("youtube", "yt") else SC_SEARCH) + text
 
 
-def route(text):
+def route(text, site=None):
     """Return a lookup kind and its validated argument."""
     text = text.strip()
+    if text.startswith("<") and text.endswith(">") and "://" in text:
+        text = text[1:-1]
     radio = text.lower().startswith("radio:")
     url = text[6:].strip() if radio else text
     if not radio and "://" not in url:
-        return "search", search_query(text)
+        return "search", search_query(text, site)
     host = hostname(url)
     if not host:
         raise ValueError("링크 주소와 포트를 확인해 주세요.")
     if not radio and provider(url):
+        # Shared videos often carry an unrelated playlist or mix parameter.
+        # Keep explicit /playlist links intact.
+        if provider(url) in ("YouTube", "YouTube Music"):
+            parts = urlsplit(url)
+            path = parts.path.strip("/")
+            video = ""
+            if host == "youtu.be":
+                video = path
+            elif path == "watch":
+                video = parse_qs(parts.query).get("v", [""])[0]
+            elif path.startswith(("shorts/", "embed/", "live/")):
+                video = path.split("/", 1)[1]
+            if re.fullmatch(r"[A-Za-z0-9_-]{11}", video):
+                domain = "music.youtube.com" if host == "music.youtube.com" else "www.youtube.com"
+                url = f"https://{domain}/watch?v={video}"
         return "site", url
     if not radio and host in ("open.spotify.com", "music.apple.com"):
         return "match", url
@@ -86,7 +107,7 @@ def _json(host, path, params):
         conn.close()
 
 
-def match_query(url):
+def match_query(url, site=None):
     parts = urlsplit(url)
     if parts.hostname == "open.spotify.com":
         match = re.fullmatch(r"/(?:intl-[a-z-]+/)?track/([a-zA-Z0-9]{22})/?", parts.path)
@@ -106,4 +127,24 @@ def match_query(url):
                      if item.get("trackName") and item.get("artistName")), "")
     if not text:
         raise ValueError("곡 정보를 확인할 수 없어요.")
-    return search_query(text)
+    return search_query(text, site)
+
+
+def is_youtube(query):
+    return bool(query and (query.startswith(YT_SEARCH) or provider(query) in ("YouTube", "YouTube Music")))
+
+
+def youtube_failure(exc):
+    """Report the cause without exposing request URLs, cookies or raw errors."""
+    message = str(exc).lower()
+    if isinstance(exc, TimeoutError) or "timed out" in message:
+        return "YouTube 응답 시간이 초과됐어요. 잠시 후 다시 시도해 주세요."
+    if "name resolution" in message or "getaddrinfo" in message:
+        return "봇 서버에서 YouTube 주소를 확인하지 못했어요. 서버의 DNS 연결을 확인해 주세요."
+    if "private video" in message or "video unavailable" in message or "not available in your country" in message:
+        return "현재 봇 서버에서 볼 수 없는 YouTube 영상이에요. 공개 상태와 지역 제한을 확인해 주세요."
+    if any(term in message for term in ("sign in", "not a bot", "http error 403", "http error 429")):
+        return "YouTube가 봇 서버의 요청을 제한하거나 로그인을 요구했어요. 잠시 후 다시 시도해 주세요."
+    if "format" in message or "javascript" in message:
+        return "YouTube에서 재생 가능한 음원을 받지 못했어요. 운영자는 yt-dlp와 Deno 설치를 확인해 주세요."
+    return "YouTube에서 정보를 불러오지 못했어요. 잠시 후 다시 시도하거나 다른 공개 영상을 선택해 주세요."

@@ -4,6 +4,7 @@ import os
 import shutil
 import socket
 import subprocess
+import tempfile
 import unittest
 from collections import deque
 from types import SimpleNamespace as NS
@@ -18,7 +19,8 @@ from cogs.library import snapshot
 from cogs.music import Music, playback, providers
 from cogs.music.direct import AudioReader, open_audio
 from cogs.music.models import GuildPlayer, MediaCache, Track
-from cogs.music.soundcloud import YDL_OPTIONS, cache_stream, track_from_info
+from cogs.music.soundcloud import YDL_OPTIONS, cache_stream, media_entries, track_from_info
+from utils.storage import JsonStorage
 
 
 class ProviderTests(unittest.TestCase):
@@ -34,11 +36,39 @@ class ProviderTests(unittest.TestCase):
         with yt_dlp.YoutubeDL(YDL_OPTIONS) as ydl:
             self.assertNotIn("Generic", ydl._ies)
             for url, platform in urls.items():
-                self.assertEqual(providers.route(url), ("site", url))
+                kind, routed = providers.route(url)
+                self.assertEqual(kind, "site")
+                self.assertEqual(providers.provider(routed), platform)
                 self.assertTrue(any(ie.suitable(url) for ie in ydl._ies.values()), url)
                 track = track_from_info({"url": url}, "me")
                 self.assertEqual(track.platform, platform)
                 self.assertEqual(snapshot([track])[0]["url"], url)
+
+    def test_video_links_keep_the_video_and_explicit_playlists_stay_intact(self):
+        watch = "https://www.youtube.com/watch?v=WwA6hEuUJnE"
+        for url in (watch, f"<{watch}>", watch + "&list=RD123&index=1",
+                    "https://youtu.be/WwA6hEuUJnE?si=token", "https://youtube.com/shorts/WwA6hEuUJnE"):
+            self.assertEqual(providers.route(url), ("site", watch))
+        playlist = "https://www.youtube.com/playlist?list=PL123"
+        self.assertEqual(providers.route(playlist), ("site", playlist))
+
+    def test_youtube_retry_and_access_errors(self):
+        url = "https://www.youtube.com/watch?v=WwA6hEuUJnE"
+        with patch.object(yt_dlp, "YoutubeDL") as factory, patch("time.sleep"):
+            extract = factory.return_value.__enter__.return_value.extract_info
+            extract.side_effect = [yt_dlp.utils.DownloadError("HTTP Error 503"), {"webpage_url": url}]
+            self.assertEqual(media_entries(url), [{"webpage_url": url}])
+            self.assertEqual(extract.call_count, 2)
+            extract.reset_mock()
+            exc = yt_dlp.utils.DownloadError("Sign in to confirm you're not a bot https://private")
+            extract.side_effect = exc
+            with self.assertRaises(yt_dlp.utils.DownloadError):
+                media_entries(url)
+            extract.assert_called_once()
+            self.assertIn("로그인", providers.youtube_failure(exc))
+            self.assertNotIn("private", providers.youtube_failure(exc))
+            self.assertIn("DNS", providers.youtube_failure(OSError("Temporary failure in name resolution")))
+            self.assertIn("시간", providers.youtube_failure(TimeoutError()))
 
     @patch.dict(os.environ, MUSIC_SEARCH_PROVIDER="youtube")
     def test_search_override_and_metadata(self):
@@ -102,6 +132,31 @@ class PipelineTests(unittest.IsolatedAsyncioTestCase):
         self.mixer.music_volume = 100
         self.addCleanup(self.mixer.cleanup)
         self.player = GuildPlayer(1, NS(send=AsyncMock()), deque(), voice=Mock(), mixer=self.mixer)
+
+    @patch.dict(os.environ, MUSIC_SEARCH_PROVIDER="soundcloud")
+    async def test_personal_search_default_persists_and_resets(self):
+        directory = self.enterContext(tempfile.TemporaryDirectory())
+        path = os.path.join(directory, "guilds.json")
+        cog = Music(NS(storage=JsonStorage(path)))
+        author = Mock(spec=discord.Member, id=2, display_name="A", voice=NS(channel=self.player.voice.channel))
+        ctx = NS(guild=NS(id=1), author=author, send=AsyncMock(), reply=AsyncMock(), defer=AsyncMock(),
+                 message=NS(attachments=[]), interaction=None, command=cog.search_site)
+        await Music.search_site.callback(cog, ctx, "유튜브")
+        self.assertIn("YouTube", ctx.send.await_args.args[0])
+        cog = Music(NS(storage=JsonStorage(path)))
+        cog.players[1] = self.player
+        cog._ensure_voice = AsyncMock(return_value=True)
+        ctx.command = cog.search_site
+        self.assertTrue(await cog.cog_check(ctx))
+        self.assertEqual(await cog._search_site("music_search_1_3"), "soundcloud")
+        self.assertEqual(await cog._search_site("music_search_3_2"), "soundcloud")
+        with patch.object(asyncio, "to_thread", new=AsyncMock(return_value=[])) as lookup:
+            for text in ("piano", "sc: piano", "piano"):
+                await Music.play.callback(cog, ctx, query=text)
+            await Music.search_site.callback(cog, ctx, "reset")
+            await Music.play.callback(cog, ctx, query="piano")
+            self.assertEqual([call.args[1] for call in lookup.await_args_list],
+                             ["ytsearch5:piano", "scsearch5:piano", "ytsearch5:piano", "scsearch5:piano"])
 
     async def test_search_cache_and_playlist(self):
         cog = Music(NS(storage=None))

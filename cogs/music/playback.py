@@ -14,6 +14,7 @@ from .models import GuildPlayer
 from .radio import permalink, start_radio
 from .soundcloud import extract_stream, cache_stream
 from .direct import open_audio
+from .providers import is_youtube, youtube_failure
 
 log = logging.getLogger(__name__)
 
@@ -269,7 +270,12 @@ async def _play_queue(player, preload):
         except Exception as exc:
             log.warning("음악 재생 실패 guild=%s platform=%s error=%s",
                         player.guild_id, track.platform, type(exc).__name__)
-            reason = "DRM 보호 곡이에요." if isinstance(exc, DownloadError) and "DRM" in str(exc) else "주소나 공개 상태를 확인해 주세요."
+            if isinstance(exc, DownloadError) and "DRM" in str(exc):
+                reason = "DRM 보호 곡이에요."
+            elif is_youtube(track.webpage_url) and isinstance(exc, (DownloadError, TimeoutError)):
+                reason = youtube_failure(exc)
+            else:
+                reason = "주소나 공개 상태를 확인해 주세요."
             try:
                 await player.text_channel.send(
                     f"⚠️ **{discord.utils.escape_mentions(track.title[:160])}** ({track.platform}) 재생 실패. {reason}")

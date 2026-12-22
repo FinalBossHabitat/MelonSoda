@@ -7,9 +7,10 @@ from urllib.parse import parse_qs, urlsplit
 
 import yt_dlp
 from yt_dlp.networking.impersonate import ImpersonateTarget
+from yt_dlp.utils import DownloadError
 
 from .models import MAX_QUEUE, Track
-from .providers import SC_SEARCH, YT_SEARCH, provider
+from .providers import SC_SEARCH, YT_SEARCH, is_youtube, provider
 
 
 def _soundcloud_impersonate_target() -> ImpersonateTarget | None:
@@ -52,7 +53,16 @@ def _extract(query, *, playlist):
     with yt_dlp.YoutubeDL(options) as ydl:
         if soundcloud:
             _seed_soundcloud_client_id(ydl)
-        return ydl.extract_info(query, download=False)
+        try:
+            return ydl.extract_info(query, download=False)
+        except DownloadError as exc:
+            transient = ("timed out", "temporary failure in name resolution", "connection reset",
+                         "http error 502", "http error 503", "http error 504")
+            if not is_youtube(query) or not any(error in str(exc).lower() for error in transient):
+                raise
+            # Retry once inside the caller's overall timeout. Never retry access restrictions.
+            time.sleep(0.4)
+            return ydl.extract_info(query, download=False)
 
 
 def media_entries(query: str) -> list[dict]:
