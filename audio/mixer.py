@@ -2,8 +2,8 @@
 
 from __future__ import annotations
 
-import array
 import asyncio
+import audioop
 import logging
 import queue
 import threading
@@ -11,8 +11,9 @@ from dataclasses import dataclass, field
 
 import discord
 
+from .pcm import SILENCE, mix_frames
+
 log = logging.getLogger(__name__)
-FRAME_BYTES = 3840  # 20 ms, 48 kHz, stereo, signed 16-bit PCM
 
 
 @dataclass(eq=False)
@@ -23,6 +24,13 @@ class MixerLayer:
     frames: queue.Queue[bytes] = field(default_factory=lambda: queue.Queue(maxsize=12))
     stopped: threading.Event = field(default_factory=threading.Event)
     worker: threading.Thread | None = None
+    exhausted: threading.Event = field(default_factory=threading.Event)
+    paused: bool = False
+    speech: bool = False
+    effect: bool = False
+    played_frames: int = 0
+    _cleanup_lock: threading.Lock = field(default_factory=threading.Lock)
+    _cleaned: bool = False
 
     def start(self) -> None:
         self.worker = threading.Thread(target=self._pump, name="audio-layer", daemon=True)
@@ -43,19 +51,24 @@ class MixerLayer:
         except Exception:
             log.exception("오디오 레이어 읽기 실패")
         finally:
-            try:
-                self.source.cleanup()
-            except Exception:
-                log.exception("오디오 레이어 정리 실패")
-            self.loop.call_soon_threadsafe(self.finished.set)
+            # EOF only means decoding ended. The reader still owns buffered PCM.
+            self.exhausted.set()
+            self._cleanup()
+
+    def _cleanup(self) -> None:
+        with self._cleanup_lock:
+            if self._cleaned:
+                return
+            self._cleaned = True
+        try:
+            self.source.cleanup()
+        except Exception:
+            log.exception("오디오 레이어 정리 실패")
 
     def stop(self) -> None:
         self.stopped.set()
         self.loop.call_soon_threadsafe(self.finished.set)
-        try:
-            self.source.cleanup()
-        except Exception:
-            pass
+        self._cleanup()
 
 
 class AudioMixer(discord.AudioSource):
@@ -65,9 +78,15 @@ class AudioMixer(discord.AudioSource):
         self._layers: set[MixerLayer] = set()
         self._lock = threading.Lock()
         self._closed = False
+        self.music_volume = 70
+        self.speech_volume = 100
+        self.effect_volume = 60
+        self.ducking = True
+        self._gain = 1.0
+        self._hold = 0
 
-    def add(self, source: discord.AudioSource, loop: asyncio.AbstractEventLoop) -> MixerLayer:
-        layer = MixerLayer(source=source, loop=loop, finished=asyncio.Event())
+    def add(self, source: discord.AudioSource, loop: asyncio.AbstractEventLoop, *, speech: bool = False, effect: bool = False) -> MixerLayer:
+        layer = MixerLayer(source=source, loop=loop, finished=asyncio.Event(), speech=speech, effect=effect)
         with self._lock:
             if self._closed:
                 source.cleanup()
@@ -85,26 +104,42 @@ class AudioMixer(discord.AudioSource):
         with self._lock:
             layers = tuple(self._layers)
         if not layers:
-            return bytes(FRAME_BYTES)
+            self._hold = 0
+            self._gain = 1.0
+            return SILENCE
 
-        mixed = [0] * (FRAME_BYTES // 2)
+        ready = []
+        speaking = False
         for layer in layers:
+            if layer.paused or layer.stopped.is_set():
+                continue
             try:
                 frame = layer.frames.get_nowait()
             except queue.Empty:
-                if layer.finished.is_set():
+                if layer.exhausted.is_set() and layer.frames.empty():
                     self.remove(layer)
                 continue
-            samples = array.array("h")
-            samples.frombytes(frame[:FRAME_BYTES].ljust(FRAME_BYTES, b"\0"))
-            for index, value in enumerate(samples):
-                mixed[index] += value
-        peak = max((abs(value) for value in mixed), default=0)
-        if peak > 30000:
-            gain = 30000 / peak
-            mixed = [int(value * gain) for value in mixed]
-        output = array.array("h", (max(-32768, min(32767, value)) for value in mixed))
-        return output.tobytes()
+            layer.played_frames += 1
+            ready.append((layer, frame))
+            if layer.speech and self.speech_volume and audioop.rms(frame, 2) > 80:
+                speaking = True
+
+        # 80 ms attack, 200 ms hold, 500 ms release at 20 ms per frame.
+        self._hold = 10 if speaking else max(0, self._hold - 1)
+        if self.ducking and self._hold:
+            self._gain = max(0.35, self._gain - 0.1625)
+        else:
+            self._gain = min(1.0, self._gain + 0.026)
+        frames = []
+        for layer, frame in ready:
+            if layer.effect:
+                gain = self.effect_volume
+            elif layer.speech:
+                gain = self.speech_volume
+            else:
+                gain = self.music_volume * self._gain
+            frames.append(frame if gain == 100 else audioop.mul(frame, 2, gain / 100))
+        return mix_frames(*frames) if frames else SILENCE
 
     def is_opus(self) -> bool:
         return False

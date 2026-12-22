@@ -8,13 +8,14 @@ import queue
 import threading
 import re
 import unicodedata
+from typing import Literal
 
 import discord
 import edge_tts
 from discord import app_commands
 from discord.ext import commands
 
-from cogs.audio_mixer import AudioMixer, MixerLayer
+from audio.mixer import AudioMixer, MixerLayer
 from cogs.music import Music
 
 log = logging.getLogger(__name__)
@@ -24,6 +25,21 @@ MIN_RATE = -50
 MAX_RATE = 100
 DEFAULT_VOICE = "ko-KR-SunHiNeural"
 DEFAULT_VOICE_LABEL = "선희"
+VOICES = {"선희": DEFAULT_VOICE, "인준": "ko-KR-InJoonNeural"}
+
+
+def pronounce(text, dictionary):
+    if not dictionary:
+        return text
+    pattern = "|".join(re.escape(word) for word in sorted(dictionary, key=len, reverse=True))
+    return re.sub(pattern, lambda match: dictionary[match.group()], text)[:MAX_TEXT_LENGTH]
+
+
+def describe_voice(prefs):
+    return (f"목소리 **{prefs.get('voice', DEFAULT_VOICE_LABEL)}** · 높이 **{prefs.get('pitch', 0):+d}Hz**"
+            f" · 속도 **{prefs.get('rate', DEFAULT_RATE):+d}%** · 발음 {len(prefs.get('words', {}))}개")
+
+
 CUSTOM_EMOJI_RE = re.compile(r"<a?:([A-Za-z0-9_]+):\d+>")
 MAX_QUEUED_TTS_CHUNKS = 8
 
@@ -116,12 +132,75 @@ class TextToSpeech(commands.Cog):
         self.slash_group.add_command(app_commands.Command(name="mute", description="사용자의 TTS 읽기 뮤트", callback=self._slash_tts_mute))
         self.slash_group.add_command(app_commands.Command(name="unmute", description="사용자의 TTS 읽기 뮤트 해제", callback=self._slash_tts_unmute))
 
+        self.slash_group.add_command(app_commands.Command(name="voice", description="내 목소리와 높이 설정", callback=self._voice))
+        self.slash_group.add_command(app_commands.Command(name="dictionary", description="내 발음 등록·삭제·목록", callback=self._dictionary))
+
+    async def _change(self, guild_id, user_id, **changes):
+        async with self._locks.setdefault(guild_id, asyncio.Lock()):
+            users = await self._user_settings(guild_id)
+            prefs = dict(users.get(str(user_id), {}))
+            if "entry" in changes:
+                word, reading = changes.pop("entry")
+                words = dict(prefs.get("words", {}))
+                if not word:
+                    return "\n".join(f"{k} → {v}" for k, v in words.items()) or "등록한 발음이 없어요."
+                if len(word.encode("utf-16-le")) > 40 or len(reading.encode("utf-16-le")) > 60:
+                    return "단어는 20자, 발음은 30자까지 가능해요."
+                if reading:
+                    if word not in words and len(words) >= 20:
+                        return "발음은 20개까지 등록할 수 있어요."
+                    words[word] = reading
+                elif words.pop(word, None) is None:
+                    return "등록되지 않은 단어예요."
+                prefs["words"] = list(words.items())
+            prefs.update(changes)
+            updated = {**users, str(user_id): prefs}
+            await self.bot.storage.update(guild_id, tts_users=updated)
+            self._user_cache[guild_id] = updated
+            return describe_voice(prefs)
+
+    async def _voice(self, interaction: discord.Interaction, voice: Literal["선희", "인준"],
+                     pitch: app_commands.Range[int, -30, 30] = 0):
+        if not interaction.guild:
+            await interaction.response.send_message("서버에서 사용해 주세요.", ephemeral=True)
+            return
+        reply = await self._change(interaction.guild.id, interaction.user.id, voice=voice, pitch=pitch)
+        await interaction.response.send_message(reply, ephemeral=True)
+
+    @app_commands.describe(word="비우면 목록 표시", reading="단어만 입력하면 해당 발음 삭제")
+    async def _dictionary(self, interaction: discord.Interaction, word: str = "", reading: str = ""):
+        if not interaction.guild:
+            await interaction.response.send_message("서버에서 사용해 주세요.", ephemeral=True)
+            return
+        reply = await self._change(interaction.guild.id, interaction.user.id, entry=(word.strip(), reading.strip()))
+        await interaction.response.send_message(reply, ephemeral=True)
+
+    @commands.command(name="tts목소리")
+    @commands.guild_only()
+    async def voice_command(self, ctx, voice: str, pitch: int = 0):
+        if voice not in VOICES or not -30 <= pitch <= 30:
+            await ctx.send("사용법: `ㅁtts목소리 선희|인준 [-30~30]`")
+            return
+        await ctx.send(await self._change(ctx.guild.id, ctx.author.id, voice=voice, pitch=pitch))
+
+    @commands.command(name="tts발음")
+    @commands.guild_only()
+    async def dictionary_command(self, ctx, word: str, *, reading: str = ""):
+        await ctx.send(await self._change(ctx.guild.id, ctx.author.id, entry=(word.strip(), reading.strip())))
+
     async def cog_load(self) -> None:
         self.bot.tree.add_command(self.slash_group)
+
+    async def _can_toggle(self, guild, member) -> bool:
+        player = await self._get_music_player(guild.id)
+        return not player or not player.voice or not player.voice.is_connected() or player.can_control(member)
 
     async def _slash_tts_on(self, interaction: discord.Interaction) -> None:
         if interaction.guild is None or interaction.channel is None:
             await interaction.response.send_message("이 명령어는 서버에서만 쓸 수 있어요.", ephemeral=True)
+            return
+        if not await self._can_toggle(interaction.guild, interaction.user):
+            await interaction.response.send_message("봇과 같은 음성 채널에 들어가 주세요.", ephemeral=True)
             return
         self._channel_cache[interaction.guild.id] = interaction.channel.id
         await self.bot.storage.update(interaction.guild.id, tts_channel=interaction.channel.id)
@@ -130,6 +209,9 @@ class TextToSpeech(commands.Cog):
     async def _slash_tts_off(self, interaction: discord.Interaction) -> None:
         if interaction.guild is None:
             await interaction.response.send_message("이 명령어는 서버에서만 쓸 수 있어요.", ephemeral=True)
+            return
+        if not await self._can_toggle(interaction.guild, interaction.user):
+            await interaction.response.send_message("봇과 같은 음성 채널에 들어가 주세요.", ephemeral=True)
             return
         self._channel_cache[interaction.guild.id] = None
         await self.bot.storage.update(interaction.guild.id, tts_channel=None)
@@ -142,13 +224,7 @@ class TextToSpeech(commands.Cog):
         if interaction.guild is None:
             await interaction.response.send_message("이 명령어는 서버에서만 쓸 수 있어요.", ephemeral=True)
             return
-        users = await self._user_settings(interaction.guild.id)
-        lock = self._locks.setdefault(interaction.guild.id, asyncio.Lock())
-        async with lock:
-            prefs = dict(users.get(str(interaction.user.id), {}))
-            prefs["rate"] = rate
-            users[str(interaction.user.id)] = prefs
-            await self.bot.storage.update(interaction.guild.id, tts_users=users)
+        await self._change(interaction.guild.id, interaction.user.id, rate=rate)
         await interaction.response.send_message(f"⏩ TTS 말하기 속도를 **{rate:+d}%**로 설정했어요.", ephemeral=True)
 
     async def _slash_tts_settings(self, interaction: discord.Interaction) -> None:
@@ -157,11 +233,10 @@ class TextToSpeech(commands.Cog):
             return
         users = await self._user_settings(interaction.guild.id)
         prefs = users.get(str(interaction.user.id), {})
-        rate = int(prefs.get("rate", DEFAULT_RATE))
         channel_id = await self._channel_id(interaction.guild.id)
         channel = interaction.guild.get_channel(channel_id) if channel_id else None
         await interaction.response.send_message(
-            f"채널 TTS: {channel.mention if channel else '꺼짐'}\n목소리: 기본 · 속도 **{rate:+d}%**",
+            f"채널 TTS: {channel.mention if channel else '꺼짐'}\n{describe_voice(prefs)}",
             ephemeral=True,
         )
 
@@ -193,9 +268,9 @@ class TextToSpeech(commands.Cog):
             settings = await self.bot.storage.get(guild_id)
             raw = settings.get("tts_muted_users", [])
             try:
-                self._muted_cache[guild_id] = {int(user_id) for user_id in raw}
+                self._muted_cache.setdefault(guild_id, {int(user_id) for user_id in raw})
             except (TypeError, ValueError):
-                self._muted_cache[guild_id] = set()
+                self._muted_cache.setdefault(guild_id, set())
         return self._muted_cache[guild_id]
 
     @staticmethod
@@ -214,14 +289,14 @@ class TextToSpeech(commands.Cog):
     async def _channel_id(self, guild_id: int) -> int | None:
         if guild_id not in self._channel_cache:
             settings = await self.bot.storage.get(guild_id)
-            self._channel_cache[guild_id] = settings.get("tts_channel")
+            self._channel_cache.setdefault(guild_id, settings.get("tts_channel"))
         return self._channel_cache[guild_id]
 
     async def _user_settings(self, guild_id: int) -> dict[str, dict[str, object]]:
         if guild_id not in self._user_cache:
             settings = await self.bot.storage.get(guild_id)
             raw = settings.get("tts_users", {})
-            self._user_cache[guild_id] = raw if isinstance(raw, dict) else {}
+            self._user_cache.setdefault(guild_id, raw if isinstance(raw, dict) else {})
         return self._user_cache[guild_id]
 
     async def _get_music_player(self, guild_id: int):
@@ -233,8 +308,11 @@ class TextToSpeech(commands.Cog):
     @commands.command(name="tts")
     @commands.guild_only()
     async def tts_toggle(self, ctx: commands.Context, action: str = "") -> None:
+        if not await self._can_toggle(ctx.guild, ctx.author):
+            await ctx.reply("봇과 같은 음성 채널에 들어가 주세요.", mention_author=False)
+            return
         if action not in {"켜기", "끄기"}:
-            await ctx.reply("사용법: `ㅍtts 켜기` 또는 `ㅍtts 끄기`", mention_author=False)
+            await ctx.reply("사용법: `ㅁtts 켜기` 또는 `ㅁtts 끄기`", mention_author=False)
             return
         if action == "켜기":
             self._channel_cache[ctx.guild.id] = ctx.channel.id
@@ -257,12 +335,20 @@ class TextToSpeech(commands.Cog):
             else:
                 await responder.reply("이 명령어는 서버에서만 쓸 수 있어요.", mention_author=False)
             return
+        actor = responder.user if isinstance(responder, discord.Interaction) else responder.author
+        player = await self._get_music_player(guild.id)
+        if player and not player.can_control(actor):
+            message = "봇과 같은 음성 채널에 들어가 주세요."
+            if isinstance(responder, discord.Interaction):
+                await responder.response.send_message(message, ephemeral=True)
+            else:
+                await responder.reply(message, mention_author=False)
+            return
         layer = self._active_layers.get(guild.id)
         if layer:
             task = self._active_tasks.get(guild.id)
             if task and task is not asyncio.current_task():
                 task.cancel()
-            player = await self._get_music_player(guild.id)
             if player and isinstance(player.mixer, AudioMixer):
                 player.mixer.remove(layer)
             self._active_layers.pop(guild.id, None)
@@ -303,20 +389,14 @@ class TextToSpeech(commands.Cog):
             current = int(prefs.get("rate", DEFAULT_RATE))
             await ctx.reply(
                 f"현재 말하기 속도는 **{current:+d}%**예요. 설정 범위: {MIN_RATE:+d}%~{MAX_RATE:+d}%\n"
-                "설정: `ㅍtts속도 15`",
+                "설정: `ㅁtts속도 15`",
                 mention_author=False,
             )
             return
         if not MIN_RATE <= rate <= MAX_RATE:
             await ctx.reply(f"말하기 속도는 {MIN_RATE}부터 +{MAX_RATE}까지 설정할 수 있어요.", mention_author=False)
             return
-        users = await self._user_settings(ctx.guild.id)
-        lock = self._locks.setdefault(ctx.guild.id, asyncio.Lock())
-        async with lock:
-            prefs = dict(users.get(str(ctx.author.id), {}))
-            prefs["rate"] = rate
-            users[str(ctx.author.id)] = prefs
-            await self.bot.storage.update(ctx.guild.id, tts_users=users)
+        await self._change(ctx.guild.id, ctx.author.id, rate=rate)
         await ctx.reply(f"⏩ TTS 말하기 속도를 **{rate:+d}%**로 설정했어요.", mention_author=False)
 
     @commands.command(name="tts설정")
@@ -324,11 +404,10 @@ class TextToSpeech(commands.Cog):
     async def show_settings(self, ctx: commands.Context) -> None:
         users = await self._user_settings(ctx.guild.id)
         prefs = users.get(str(ctx.author.id), {})
-        rate = int(prefs.get("rate", DEFAULT_RATE))
         channel_id = await self._channel_id(ctx.guild.id)
         channel = ctx.guild.get_channel(channel_id) if channel_id else None
         await ctx.reply(
-            f"채널 TTS: {channel.mention if channel else '꺼짐'}\n목소리: 기본 · 속도 **{rate:+d}%**",
+            f"채널 TTS: {channel.mention if channel else '꺼짐'}\n{describe_voice(prefs)}",
             mention_author=False,
         )
 
@@ -368,8 +447,10 @@ class TextToSpeech(commands.Cog):
         guild_id = message.guild.id
         try:
             users = await self._user_settings(message.guild.id)
-            voice = DEFAULT_VOICE
             prefs = users.get(str(message.author.id), {})
+            voice = VOICES.get(prefs.get("voice"), DEFAULT_VOICE)
+            text = pronounce(text, dict(prefs.get("words", {})))
+            pitch = max(-30, min(30, int(prefs.get("pitch", 0))))
             rate_value = max(MIN_RATE, min(MAX_RATE, int(prefs.get("rate", DEFAULT_RATE))))
             if not player.voice or not player.voice.is_connected() or not isinstance(player.mixer, AudioMixer):
                 return
@@ -380,10 +461,15 @@ class TextToSpeech(commands.Cog):
             async with guild_lock:
                 self._active_tasks[guild_id] = asyncio.current_task()
                 async with self._synthesis_semaphore:
+                    if (not player.can_control(message.author)
+                            or await self._channel_id(guild_id) != message.channel.id
+                            or message.author.id in await self._muted_users(guild_id)):
+                        return
                     communicate = edge_tts.Communicate(
                         text,
                         voice,
                         rate=f"{rate_value:+d}%",
+                        pitch=f"{pitch:+d}Hz",
                         max_retries=1,
                         retry_delay=0.2,
                     )
@@ -392,7 +478,7 @@ class TextToSpeech(commands.Cog):
                             continue
                         if source is None:
                             source = _StreamingPCMAudio()
-                            layer = player.mixer.add(source, loop)
+                            layer = player.mixer.add(source, loop, speech=True)
                             self._active_layers[message.guild.id] = layer
                             if not player.voice.is_playing() and not player.voice.is_paused():
                                 player.voice.play(player.mixer)

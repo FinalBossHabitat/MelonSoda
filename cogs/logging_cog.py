@@ -32,7 +32,7 @@ class MessageLog(commands.Cog):
                 conf = await self.bot.storage.get(guild.id)
             except Exception:
                 return None  # DB 오류 시 로그만 건너뜀 (캐시하지 않아 다음에 재시도)
-            self._cache[guild.id] = conf.get("log_channel")
+            self._cache.setdefault(guild.id, conf.get("log_channel"))
         ch_id = self._cache[guild.id]
         ch = guild.get_channel(ch_id) if ch_id else None
         return ch if isinstance(ch, discord.TextChannel) else None
@@ -133,11 +133,14 @@ class MessageLog(commands.Cog):
 
     # ---------- 명령어 ----------
 
-    @commands.command(name="로그설정", aliases=["logset"])
+    @commands.hybrid_command(name="로그설정", description="메시지 기록을 보낼 채널을 설정해요", aliases=["logset"])
+    @discord.app_commands.describe(channel="로그를 보낼 채널")
+    @discord.app_commands.default_permissions(manage_guild=True)
     @commands.guild_only()
     @commands.has_guild_permissions(manage_guild=True)
     async def set_log(self, ctx: commands.Context, channel: discord.TextChannel):
-        """+로그설정 #채널"""
+        """ㅁ로그설정 #채널"""
+        await ctx.defer()
         perms = channel.permissions_for(ctx.guild.me)
         if not (perms.send_messages and perms.embed_links):
             await ctx.reply(f"❌ {channel.mention} 채널에 메시지/임베드를 보낼 권한이 없어요.", mention_author=False)
@@ -150,10 +153,12 @@ class MessageLog(commands.Cog):
             mention_author=False,
         )
 
-    @commands.command(name="로그끄기", aliases=["logoff"])
+    @commands.hybrid_command(name="로그끄기", description="메시지 기록을 꺼요", aliases=["logoff"])
+    @discord.app_commands.default_permissions(manage_guild=True)
     @commands.guild_only()
     @commands.has_guild_permissions(manage_guild=True)
     async def disable_log(self, ctx: commands.Context):
+        await ctx.defer()
         await self.bot.storage.update(ctx.guild.id, log_channel=None)
         self._cache[ctx.guild.id] = None
         await ctx.reply("🔕 메시지 로그를 껐어요.", mention_author=False)

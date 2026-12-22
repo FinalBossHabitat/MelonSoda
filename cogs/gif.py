@@ -1,4 +1,4 @@
-"""+움짤 : 이미지를 GIF 로 변환해 사용자 프로필/닉네임과 함께 임베드로 출력."""
+"""ㅁ움짤 : 이미지를 GIF 로 변환해 사용자 프로필/닉네임과 함께 임베드로 출력."""
 
 from __future__ import annotations
 
@@ -134,9 +134,13 @@ class Gif(commands.Cog):
             raise ConvertError("이미지 다운로드 중 오류가 발생했어요.") from e
 
     @staticmethod
-    def _image_from_message(msg: discord.Message) -> str | None:
+    def _is_image(att: discord.Attachment) -> bool:
+        return (att.content_type or "").startswith("image/") or att.filename.lower().endswith(IMAGE_EXTS)
+
+    @classmethod
+    def _image_from_message(cls, msg: discord.Message) -> str | None:
         for att in msg.attachments:
-            if (att.content_type or "").startswith("image/") or att.filename.lower().endswith(IMAGE_EXTS):
+            if cls._is_image(att):
                 return att.url
         for emb in msg.embeds:
             if emb.image and emb.image.url:
@@ -145,10 +149,15 @@ class Gif(commands.Cog):
                 return emb.thumbnail.url
         return None
 
-    async def _find_source(self, ctx: commands.Context, args: str) -> tuple[str | None, str]:
+    async def _find_source(self, ctx: commands.Context, args: str, image: discord.Attachment | None) -> tuple[str | None, str]:
         """(이미지 URL, 캡션) 반환. 우선순위: 첨부파일 → 인자 URL → 커스텀 이모지 → 답장한 메시지."""
         caption_parts: list[str] = []
-        url: str | None = self._image_from_message(ctx.message) if ctx.message.attachments else None
+        if image and ctx.interaction:
+            if not self._is_image(image):
+                return None, ""
+            url = image.url
+        else:
+            url = self._image_from_message(ctx.message) if ctx.message.attachments else None
 
         for token in args.split():
             m = URL_RE.match(token)
@@ -176,16 +185,20 @@ class Gif(commands.Cog):
 
         return url, " ".join(caption_parts)
 
-    @commands.command(name="움짤", aliases=["gif", "짤"])
+    @commands.hybrid_command(name="움짤", description="첨부 이미지나 링크를 GIF로 변환해요", aliases=["gif", "짤"])
+    @discord.app_commands.describe(image="변환할 이미지", args="캡션, 이미지 링크 또는 커스텀 이모지")
     @commands.cooldown(1, 5, commands.BucketType.user)
-    async def make_gif(self, ctx: commands.Context, *, args: str = ""):
-        """+움짤 [이미지 첨부 | 이미지 URL | 커스텀 이모지 | 이미지에 답장] [캡션]"""
-        url, caption = await self._find_source(ctx, args)
+    async def make_gif(self, ctx: commands.Context, image: discord.Attachment | None = None, *, args: str = ""):
+        """ㅁ움짤 [이미지 첨부 | 이미지 URL | 커스텀 이모지 | 이미지에 답장] [캡션]"""
+        url, caption = await self._find_source(ctx, args, image)
+        if not url and ctx.interaction:
+            await ctx.send("이미지 파일을 첨부하거나 이미지 링크 또는 커스텀 이모지를 입력해 주세요.", ephemeral=True)
+            return
         if not url:
             await ctx.reply(
                 "🖼️ 이미지를 같이 보내주세요!\n"
-                "• `+움짤` + 이미지 첨부\n• `+움짤 <이미지 URL>`\n"
-                "• `+움짤 :커스텀이모지:`\n• 이미지 메시지에 답장하며 `+움짤`",
+                "• `ㅁ움짤` + 이미지 첨부\n• `ㅁ움짤 <이미지 URL>`\n"
+                "• `ㅁ움짤 :커스텀이모지:`\n• 이미지 메시지에 답장하며 `ㅁ움짤`",
                 mention_author=False,
             )
             return
@@ -210,18 +223,23 @@ class Gif(commands.Cog):
 
         await delete_command(ctx)
 
-    @commands.command(name="거울", aliases=["mirror"])
+    @commands.hybrid_command(name="거울", description="이미지를 선택한 방향으로 반사해 붙여요", aliases=["mirror"])
+    @discord.app_commands.describe(image="반사할 이미지", args="이미지 링크 또는 커스텀 이모지", direction="반사할 방향")
+    @discord.app_commands.choices(direction=[discord.app_commands.Choice(name=v, value=v) for v in ['위', '아래', '왼쪽', '오른쪽']])
     @commands.cooldown(1, 5, commands.BucketType.user)
-    async def make_mirror(self, ctx: commands.Context, direction: str = "", *, args: str = ""):
-        """ㅍ거울 <위|아래|왼쪽|오른쪽> [이미지 URL/첨부/답장]"""
+    async def make_mirror(self, ctx: commands.Context, direction: str, image: discord.Attachment | None = None, *, args: str = ""):
+        """ㅁ거울 <위|아래|왼쪽|오른쪽> [이미지 URL/첨부/답장]"""
         direction = direction.strip().lower()
         directions = {"위쪽": "위", "아래쪽": "아래", "좌": "왼쪽", "우": "오른쪽"}
         direction = directions.get(direction, direction)
         if direction not in ("위", "아래", "왼쪽", "오른쪽"):
-            await ctx.reply("사용법: `ㅍ거울 위|아래|왼쪽|오른쪽` (이미지를 첨부하거나 이미지 메시지에 답장하세요)", mention_author=False)
+            await ctx.reply("사용법: `ㅁ거울 위|아래|왼쪽|오른쪽` (이미지를 첨부하거나 이미지 메시지에 답장하세요)", mention_author=False)
             return
 
-        url, _ = await self._find_source(ctx, args)
+        url, _ = await self._find_source(ctx, args, image)
+        if not url and ctx.interaction:
+            await ctx.send("이미지 파일을 첨부하거나 이미지 링크 또는 커스텀 이모지를 입력해 주세요.", ephemeral=True)
+            return
         if not url:
             await ctx.reply("🖼️ 이미지를 첨부하거나 URL을 입력하고, 이미지 메시지에 답장해 주세요.", mention_author=False)
             return

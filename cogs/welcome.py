@@ -92,52 +92,72 @@ class Welcome(commands.Cog):
 
     # ---------- 관리자 명령어 ----------
 
-    @commands.command(name="입장설정", aliases=["welcome"])
+    @commands.hybrid_command(name="입장설정", description="입장 메시지를 보낼 채널과 문구를 설정해요", aliases=["welcome"])
+    @discord.app_commands.describe(channel="메시지를 보낼 채널", message="표시할 문구")
+    @discord.app_commands.default_permissions(manage_guild=True)
     @commands.guild_only()
     @commands.has_guild_permissions(manage_guild=True)
     async def set_welcome(self, ctx: commands.Context, channel: discord.TextChannel, *, message: str | None = None):
-        """+입장설정 #채널 [메시지]"""
+        """ㅁ입장설정 #채널 [메시지]"""
+        await ctx.defer(ephemeral=True)
         await self._set(ctx, "welcome", channel, message)
 
-    @commands.command(name="퇴장설정", aliases=["leave"])
+    @commands.hybrid_command(name="퇴장설정", description="퇴장 메시지를 보낼 채널과 문구를 설정해요", aliases=["leave"])
+    @discord.app_commands.describe(channel="메시지를 보낼 채널", message="표시할 문구")
+    @discord.app_commands.default_permissions(manage_guild=True)
     @commands.guild_only()
     @commands.has_guild_permissions(manage_guild=True)
     async def set_leave(self, ctx: commands.Context, channel: discord.TextChannel, *, message: str | None = None):
-        """+퇴장설정 #채널 [메시지]"""
+        """ㅁ퇴장설정 #채널 [메시지]"""
+        await ctx.defer(ephemeral=True)
         await self._set(ctx, "leave", channel, message)
 
-    @commands.command(name="입장끄기", aliases=["welcomeoff"])
+    @commands.hybrid_command(name="입장끄기", description="입장 메시지를 꺼요", aliases=["welcomeoff"])
+    @discord.app_commands.default_permissions(manage_guild=True)
     @commands.guild_only()
     @commands.has_guild_permissions(manage_guild=True)
     async def disable_welcome(self, ctx: commands.Context):
+        await ctx.defer(ephemeral=True)
         await self.bot.storage.update(ctx.guild.id, welcome_channel=None)
         await ctx.reply("🔕 입장 메시지를 껐어요.", mention_author=False)
 
-    @commands.command(name="퇴장끄기", aliases=["leaveoff"])
+    @commands.hybrid_command(name="퇴장끄기", description="퇴장 메시지를 꺼요", aliases=["leaveoff"])
+    @discord.app_commands.default_permissions(manage_guild=True)
     @commands.guild_only()
     @commands.has_guild_permissions(manage_guild=True)
     async def disable_leave(self, ctx: commands.Context):
+        await ctx.defer(ephemeral=True)
         await self.bot.storage.update(ctx.guild.id, leave_channel=None)
         await ctx.reply("🔕 퇴장 메시지를 껐어요.", mention_author=False)
 
-    @commands.command(name="입장테스트", aliases=["welcometest"])
+    @commands.hybrid_command(name="입장테스트", description="설정된 채널에 입장 메시지를 미리 보내요", aliases=["welcometest"])
+    @discord.app_commands.default_permissions(manage_guild=True)
     @commands.guild_only()
     @commands.has_guild_permissions(manage_guild=True)
     async def test_welcome(self, ctx: commands.Context):
+        await ctx.defer(ephemeral=True)
         if not await self._send("welcome", ctx.author):
-            await ctx.reply("❌ 입장 메시지가 설정되지 않았거나 보낼 수 없어요. `+입장설정 #채널` 먼저 해주세요.", mention_author=False)
+            await ctx.reply("❌ 입장 메시지가 설정되지 않았거나 보낼 수 없어요. `ㅁ입장설정 #채널` 먼저 해주세요.", mention_author=False)
+        elif ctx.interaction:
+            await ctx.send("✅ 테스트 메시지를 보냈어요.", ephemeral=True)
 
-    @commands.command(name="퇴장테스트", aliases=["leavetest"])
+    @commands.hybrid_command(name="퇴장테스트", description="설정된 채널에 퇴장 메시지를 미리 보내요", aliases=["leavetest"])
+    @discord.app_commands.default_permissions(manage_guild=True)
     @commands.guild_only()
     @commands.has_guild_permissions(manage_guild=True)
     async def test_leave(self, ctx: commands.Context):
+        await ctx.defer(ephemeral=True)
         if not await self._send("leave", ctx.author):
-            await ctx.reply("❌ 퇴장 메시지가 설정되지 않았거나 보낼 수 없어요. `+퇴장설정 #채널` 먼저 해주세요.", mention_author=False)
+            await ctx.reply("❌ 퇴장 메시지가 설정되지 않았거나 보낼 수 없어요. `ㅁ퇴장설정 #채널` 먼저 해주세요.", mention_author=False)
+        elif ctx.interaction:
+            await ctx.send("✅ 테스트 메시지를 보냈어요.", ephemeral=True)
 
-    @commands.command(name="설정확인", aliases=["settings"])
+    @commands.hybrid_command(name="설정확인", description="입장 및 퇴장 메시지 설정을 확인해요", aliases=["settings"])
+    @discord.app_commands.default_permissions(manage_guild=True)
     @commands.guild_only()
     @commands.has_guild_permissions(manage_guild=True)
     async def show_settings(self, ctx: commands.Context):
+        await ctx.defer(ephemeral=True)
         conf = await self.bot.storage.get(ctx.guild.id)
         embed = discord.Embed(title=f"⚙️ {ctx.guild.name} 설정", color=self.bot.embed_color)
         for kind in ("welcome", "leave"):

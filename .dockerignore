@@ -8,3 +8,10 @@ __pycache__
 .aws
 .agents
 .codex
+
+*.so
+
+# Local Discord settings and message content
+data/guilds.*
+data/quotes.*
+data/records/

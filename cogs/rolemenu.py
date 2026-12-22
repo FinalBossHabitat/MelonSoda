@@ -1,4 +1,4 @@
-"""+역할메뉴 : 드롭다운(셀렉트 메뉴)으로 역할을 고르는 메시지 생성.
+"""ㅁ역할메뉴 : 드롭다운(셀렉트 메뉴)으로 역할을 고르는 메시지 생성.
 
 메뉴에 들어간 역할 목록은 메시지의 셀렉트 메뉴 옵션 자체에 들어 있어서
 DB 없이도 봇이 재시작된 뒤에 계속 동작합니다.
@@ -23,7 +23,9 @@ class RoleMenu(commands.Cog):
 
     # ---------- 메뉴 생성 ----------
 
-    @commands.command(name="역할메뉴", aliases=["rolemenu"])
+    @commands.hybrid_command(name="역할메뉴", description="역할을 선택할 수 있는 메뉴를 만들어요", aliases=["rolemenu"])
+    @discord.app_commands.describe(roles="공백으로 구분한 역할 멘션 또는 ID", mode="선택 방식", title="메뉴 제목")
+    @discord.app_commands.default_permissions(manage_roles=True)
     @commands.guild_only()
     @commands.has_guild_permissions(manage_roles=True)
     @commands.bot_has_guild_permissions(manage_roles=True)
@@ -35,12 +37,12 @@ class RoleMenu(commands.Cog):
         *,
         title: str | None = None,
     ):
-        """+역할메뉴 [단일|다중] @역할1 @역할2 ... [제목]"""
+        """ㅁ역할메뉴 [단일|다중] @역할1 @역할2 ... [제목]"""
         if not roles:
             await ctx.reply(
-                "사용법: `+역할메뉴 [단일|다중] @역할1 @역할2 ... [제목]`\n"
+                "사용법: `ㅁ역할메뉴 [단일|다중] @역할1 @역할2 ... [제목]`\n"
                 "• `단일`(기본): 한 개만 가질 수 있음 · `다중`: 여러 개 선택 가능\n"
-                "예) `+역할메뉴 단일 @빨강 @파랑 @초록 색깔 역할`",
+                "예) `ㅁ역할메뉴 단일 @빨강 @파랑 @초록 색깔 역할`",
                 mention_author=False,
             )
             return

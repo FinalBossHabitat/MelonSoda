@@ -40,7 +40,7 @@ class MelonSoda(commands.Bot):
             help_command=None,
             case_insensitive=True,
             max_messages=5000,  # 수정/삭제 로그용 메시지 캐시
-            activity=discord.Game(name=f"{PREFIX}도움"),
+            activity=discord.Game(name="/도움"),
             allowed_mentions=discord.AllowedMentions.none(),
         )
         self.storage = create_storage()
@@ -49,7 +49,11 @@ class MelonSoda(commands.Bot):
 
     async def setup_hook(self) -> None:
         self._web_runner = await start_web_server(self)
-        for ext in ("cogs.welcome", "cogs.gif", "cogs.user_info", "cogs.general", "cogs.games", "cogs.music", "cogs.tts", "cogs.moderation", "cogs.logging_cog", "cogs.hanyeong", "cogs.rolemenu"):
+        try:
+            await self.storage.ensure_indexes()
+        except Exception as exc:
+            log.warning("어록 인덱스 확인 실패 (%s)", type(exc).__name__)
+        for ext in ("cogs.welcome", "cogs.gif", "cogs.user_info", "cogs.general", "cogs.games", "cogs.music", "cogs.library", "cogs.tts", "cogs.moderation", "cogs.logging_cog", "cogs.hanyeong", "cogs.rolemenu", "cogs.settings", "cogs.recaps"):
             await self.load_extension(ext)
             log.info("확장 로드: %s", ext)
         synced = await self.tree.sync()
@@ -83,6 +87,8 @@ class MelonSoda(commands.Bot):
             msg = "❌ 봇 권한이 부족해 처리할 수 없어요. 봇 역할 순서와 권한을 확인해 주세요."
         elif isinstance(error, commands.NoPrivateMessage):
             msg = "❌ 이 명령어는 서버에서만 쓸 수 있어요."
+        elif isinstance(error, commands.CheckFailure):
+            msg = str(error) or "❌ 이 명령어를 사용할 수 없어요."
         elif isinstance(error, commands.MissingRequiredArgument):
             msg = f"❌ 빠진 값이 있어요: `{error.param.name}`\n`{PREFIX}도움` 으로 사용법을 확인하세요."
         elif isinstance(error, (commands.ChannelNotFound, commands.BadArgument)):
@@ -124,15 +130,18 @@ class MelonSoda(commands.Bot):
             )
             msg = "⚠️ 처리 중 오류가 발생했어요."
         try:
-            await ctx.reply(msg, mention_author=False)
+            await ctx.reply(msg, mention_author=False, ephemeral=True)
         except discord.HTTPException:
             pass
 
     async def close(self) -> None:
-        await self.storage.close()
-        if self._web_runner:
-            await self._web_runner.cleanup()
-        await super().close()
+        # Let the music cog finish outstanding monthly writes before closing MongoDB.
+        try:
+            if self._web_runner:
+                await self._web_runner.cleanup()
+            await super().close()
+        finally:
+            await self.storage.close()
 
 
 async def main() -> None:

@@ -11,6 +11,7 @@ from pathlib import Path
 
 import discord
 from discord.ext import commands
+from utils.achievements import award, badge_notice
 from utils.command_embed import delete_command, set_command_footer
 
 DATA_DIR = Path(__file__).resolve().parent.parent / "data"
@@ -101,20 +102,36 @@ def _typing_prompt(sentence: str) -> str:
 
 
 class WordLobby(discord.ui.View):
-    def __init__(self, cog: "Games", channel_id: int, owner_id: int) -> None:
+    def __init__(self, cog: "Games", channel_id: int, owner_id: int, mode: str = "끝말잇기") -> None:
         super().__init__(timeout=120)
         self.cog = cog
         self.channel_id = channel_id
         self.owner_id = owner_id
+        self.mode = mode
+        self.started = False
+        self.scores = {}
+        self.round = 0
         self.players = [owner_id]
         self.message: discord.Message | None = None
 
+    def prompt(self):
+        mentions = " ".join(f"<@{uid}>" for uid in self.players)
+        return f"{self.mode} 참가자를 모집 중이에요.\n현재 참가자: {mentions}"
+
+    async def interaction_check(self, interaction):
+        if not self.started and self.cog.word_games.get(self.channel_id, {}).get("view") is self:
+            return True
+        await interaction.response.send_message("참가 모집이 끝났어요.", ephemeral=True)
+        return False
+
     async def on_timeout(self) -> None:
+        if self.started:
+            return
         if self.cog.word_games.get(self.channel_id, {}).get("view") is self:
             self.cog.word_games.pop(self.channel_id, None)
             if self.message:
                 try:
-                    await self.message.edit(content="참가 모집 시간이 지나 끝말잇기를 취소했어요.", view=None)
+                    await self.message.edit(content=f"참가 모집 시간이 지나 {self.mode} 모집을 종료했어요.", view=None)
                 except discord.HTTPException:
                     pass
 
@@ -125,12 +142,12 @@ class WordLobby(discord.ui.View):
                 await interaction.response.send_message("주최자는 참가를 취소할 수 없어요.", ephemeral=True)
                 return
             self.players.remove(interaction.user.id)
-            notice = "참가를 취소했어요."
         else:
+            if len(self.players) >= 16:
+                await interaction.response.send_message("최대 16명까지 참가할 수 있어요.", ephemeral=True)
+                return
             self.players.append(interaction.user.id)
-            notice = "게임에 참가했어요."
-        await interaction.response.send_message(notice, ephemeral=True)
-        await self._refresh(interaction)
+        await interaction.response.edit_message(content=self.prompt(), view=self)
 
     @discord.ui.button(label="게임 시작", style=discord.ButtonStyle.success)
     async def start(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
@@ -140,8 +157,21 @@ class WordLobby(discord.ui.View):
         if self.channel_id not in self.cog.word_games:
             await interaction.response.send_message("게임을 찾을 수 없어요.", ephemeral=True)
             return
-        await interaction.response.defer()
-        await self.cog._start_word_game(interaction.channel, self)
+        if self.mode != "끝말잇기" and len(self.players) < 2:
+            await interaction.response.send_message("두 명 이상 참가해야 시작할 수 있어요.", ephemeral=True)
+            return
+        self.started = True
+        self.stop()
+        try:
+            await interaction.response.defer()
+            if self.mode == "타자대결":
+                await self.cog._start_race(interaction.channel, self)
+            else:
+                await self.cog._start_word_game(interaction.channel, self)
+        except Exception:
+            if self.cog.word_games.get(self.channel_id, {}).get("view") is self:
+                self.cog.word_games.pop(self.channel_id)
+            raise
 
     @discord.ui.button(label="취소", style=discord.ButtonStyle.danger)
     async def cancel(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
@@ -150,11 +180,7 @@ class WordLobby(discord.ui.View):
             return
         self.cog.word_games.pop(self.channel_id, None)
         self.stop()
-        await interaction.response.edit_message(content="끝말잇기 참가 모집을 취소했어요.", embed=None, view=None)
-
-    async def _refresh(self, interaction: discord.Interaction) -> None:
-        mentions = " ".join(f"<@{user_id}>" for user_id in self.players)
-        await interaction.message.edit(content=f"끝말잇기 참가자를 모집 중이에요.\n현재 참가자: {mentions}", view=self)
+        await interaction.response.edit_message(content=f"{self.mode} 참가 모집을 취소했어요.", embed=None, view=None)
 
 
 class Games(commands.Cog):
@@ -220,25 +246,80 @@ class Games(commands.Cog):
         self.word_games: dict[int, dict[str, object]] = {}
         self.typing_games: dict[int, dict[str, object]] = {}
 
-    @commands.command(name="끝말잇기")
+    @commands.hybrid_command(name="끝말잇기", description="끝말잇기 참가자를 모집해요")
     async def start_word_game(self, ctx: commands.Context) -> None:
-        if ctx.channel.id in self.word_games:
-            await ctx.reply("이 채널에서 진행 중인 끝말잇기가 있어요.", mention_author=False)
+        await self._lobby(ctx, "끝말잇기")
+
+    @commands.hybrid_command(name="끝말대회", description="세 판의 끝말잇기로 우승자를 정해요")
+    @commands.guild_only()
+    async def tournament(self, ctx):
+        await self._lobby(ctx, "끝말대회")
+
+    @commands.hybrid_command(name="타자대결", description="같은 문장을 먼저 정확하게 입력하는 사람이 이겨요")
+    @commands.guild_only()
+    async def race(self, ctx):
+        await self._lobby(ctx, "타자대결")
+
+    async def _lobby(self, ctx, mode):
+        if ctx.channel.id in self.word_games or any(
+                t["channel"] == ctx.channel.id for t in self.typing_games.values()):
+            await ctx.reply("이 채널에 진행 중인 게임이나 타자 연습이 있어요.", mention_author=False)
             return
-        if not self.words:
-            await ctx.reply("단어 목록을 읽지 못했어요.", mention_author=False)
+        if not (self.sentences if mode == "타자대결" else self.words):
+            await ctx.reply("게임 자료를 읽지 못했어요.", mention_author=False)
             return
-        view = WordLobby(self, ctx.channel.id, ctx.author.id)
-        self.word_games[ctx.channel.id] = {"lobby": True}
-        view.message = await ctx.reply(f"끝말잇기 참가자를 모집 중이에요.\n현재 참가자: {ctx.author.mention}", view=view, mention_author=False)
+        view = WordLobby(self, ctx.channel.id, ctx.author.id, mode)
+        self.word_games[ctx.channel.id] = {"lobby": True, "view": view}
+        try:
+            view.message = await ctx.reply(view.prompt(), view=view, mention_author=False)
+        except Exception:
+            self.word_games.pop(ctx.channel.id, None)
+            raise
+
+    async def _start_race(self, channel, view):
+        sentence = random.choice(self.sentences)
+        embed = discord.Embed(title="🏁 타자대결  ·  45초", color=self.bot.embed_color,
+                              description=f"먼저 정확히 입력하면 승리해요. 오타는 다시 도전하세요.\n\n> {_typing_prompt(sentence)}")
+        await view.message.edit(content=None, embed=embed, view=None)
+        game = {"view": view, "race": sentence, "started": time.monotonic(), "message": view.message}
+        self.word_games[channel.id] = game
+        game["timer"] = asyncio.create_task(self._race_timeout(channel.id, game))
+
+    async def _race_timeout(self, channel_id, game):
+        await asyncio.sleep(45)
+        if self.word_games.get(channel_id) is game:
+            self.word_games.pop(channel_id)
+            try:
+                await game["message"].edit(content="시간이 끝났어요. 이번 대결은 무승부예요.", embed=None)
+            except discord.HTTPException:
+                pass
+
+    async def _race_input(self, message, game):
+        if message.author.id not in game["view"].players or message.content != game["race"]:
+            return
+        elapsed = max(0.1, time.monotonic() - game["started"])
+        if elapsed > 45 or self.word_games.get(message.channel.id) is not game:
+            return
+        self.word_games.pop(message.channel.id)
+        game["timer"].cancel()
+        speed = _phoneme_count(message.content) * 60 / elapsed
+        badges = await award(self.bot, message.guild.id, message.author.id, "race", speed)
+        embed = discord.Embed(title="🏁 타자대결  ·  결승선", color=self.bot.embed_color,
+                              description=f"🏆 {message.author.mention}  ·  **{speed:.0f}타/분**  ·  {elapsed:.2f}초"
+                                          + badge_notice(badges))
+        await game["message"].edit(embed=embed)
 
     async def _start_word_game(self, channel: discord.abc.Messageable, view: WordLobby) -> None:
+        view.round += 1
         if len(view.players) == 1:
             players = [view.players[0], self.bot.user.id if self.bot.user else 0]
             bot_player = players[1]
         else:
             players = list(view.players)
             bot_player = None
+        if view.mode == "끝말대회":
+            shift = (view.round - 1) % len(players)
+            players = players[shift:] + players[:shift]
         word = random.choice(self.starter_words or tuple(self.words))
         game: dict[str, object] = {
             "players": players, "all_players": list(players), "eliminated": set(), "winner": None,
@@ -249,21 +330,62 @@ class Games(commands.Cog):
             "view": view, "message": None,
             "status": f"시작 시간: <t:{int(time.time())}:R> · 주제어를 확인하고 바로 시작해 주세요.",
         }
+        game["lobby"] = True
         self.word_games[view.channel_id] = game
         log.info(
             "word_game_started channel=%s players=%d bot=%s",
             view.channel_id, len(players), bot_player is not None,
         )
         view.stop()
-        if view.message:
-            await view.message.edit(content="끝말잇기를 시작했어요!", view=None)
-        game["message"] = await channel.send(embed=self._word_embed(game))
+        try:
+            if view.message and view.round == 1:
+                await view.message.edit(content=f"{view.mode} 시작!", view=None)
+            game["message"] = await channel.send(embed=self._word_embed(game))
+        except Exception:
+            self.word_games.pop(view.channel_id, None)
+            raise
         game.pop("status", None)
         game["turn_started"] = time.monotonic()
         game["turn_deadline"] = time.time() + 30
-        await self._refresh_word_embed(game)
+        game.pop("lobby")
         asyncio.create_task(self._expire_turn(channel, view.channel_id, game, 0, 30))
         asyncio.create_task(self._expire_word_game(channel, view.channel_id, game))
+
+    async def _finish_word(self, channel, channel_id, game):
+        if self.word_games.get(channel_id) is not game or game.get("lobby"):
+            return
+        view = game["view"]
+        winner = game.get("winner")
+        guild_id = getattr(getattr(channel, "guild", None), "id", None)
+        game["lobby"] = True
+        game["turn_token"] = -1
+        try:
+            if view.mode == "끝말대회":
+                if winner:
+                    view.scores[winner] = view.scores.get(winner, 0) + 1
+                standings = sorted(view.players, key=lambda uid: -view.scores.get(uid, 0))
+                scores = " · ".join(f"<@{uid}> {view.scores.get(uid, 0)}승" for uid in standings)
+                game["status"] = game.get("status", "") + "\n\n**대회 순위**\n" + scores
+                if view.round < 3:
+                    game["status"] += "\n3초 뒤 다음 판을 시작해요."
+                    await self._refresh_word_embed(game)
+                    await asyncio.sleep(3)
+                    if self.word_games.get(channel_id) is game:
+                        await self._start_word_game(channel, view)
+                    return
+                first, second = standings[:2]
+                if view.scores.get(first, 0) == view.scores.get(second, 0):
+                    game["status"] += "\n공동 1위로 무승부예요."
+                else:
+                    game["status"] += f"\n🏆 대회 우승 <@{first}>"
+                    game["status"] += badge_notice(await award(self.bot, guild_id, first, "cup"))
+            elif winner and winner != game.get("bot_player"):
+                game["status"] = game.get("status", "") + badge_notice(
+                    await award(self.bot, guild_id, winner, "word"))
+            await self._refresh_word_embed(game)
+        finally:
+            if self.word_games.get(channel_id) is game:
+                self.word_games.pop(channel_id)
 
     async def _expire_word_game(
         self, channel: discord.abc.Messageable, channel_id: int,
@@ -271,13 +393,12 @@ class Games(commands.Cog):
     ) -> None:
         """Release the channel and close the game three minutes after it starts."""
         await asyncio.sleep(WORD_GAME_TIMEOUT)
-        if self.word_games.get(channel_id) is not game:
+        if self.word_games.get(channel_id) is not game or game.get("lobby"):
             return
-        self.word_games.pop(channel_id, None)
-        game["status"] = "게임 시간이 3분 지나 끝말잇기를 종료했어요. 새 게임을 시작할 수 있어요."
+        game["status"] = "3분이 지나 이번 판은 무승부예요."
         log.info("word_game_finished channel=%s reason=game_timeout", channel_id)
         try:
-            await self._refresh_word_embed(game)
+            await self._finish_word(channel, channel_id, game)
         except discord.HTTPException:
             log.info("word_game_timeout_message_update_failed channel=%s", channel_id)
 
@@ -320,7 +441,9 @@ class Games(commands.Cog):
         description = "\n".join(rows)
         if status:
             description += f"\n\n{status}"
-        embed = discord.Embed(title="끝말잇기", description=description, color=self.bot.embed_color)
+        view = game["view"]
+        title = f"🏆 끝말대회  ·  {view.round}/3" if view.mode == "끝말대회" else "끝말잇기"
+        embed = discord.Embed(title=title, description=description, color=self.bot.embed_color)
         embed.add_field(name="단어", value=chain[-1024:], inline=False)
         footer = ""
         if game.get("delete_failed"):
@@ -568,7 +691,7 @@ class Games(commands.Cog):
                 game["status"] += f" · 봇이 새 시작 단어를 골랐어요: **{restart_word}**"
             await self._refresh_word_embed(game)
             await asyncio.sleep(3)
-            if self.word_games.get(channel_id) is not game:
+            if self.word_games.get(channel_id) is not game or game.get("lobby"):
                 return False
             game.pop("status", None)
 
@@ -576,7 +699,6 @@ class Games(commands.Cog):
             game["status"] = f"봇이 새 시작 단어를 골랐어요: **{restart_word}**"
 
         if len(players) == 1:
-            self.word_games.pop(channel_id, None)
             game["winner"] = players[0]
             game["turn"] = 0
             log.info(
@@ -587,7 +709,7 @@ class Games(commands.Cog):
                 game["status"] = self._elimination_status(
                     game, eliminated_this_turn, finished=True,
                 )
-            await self._refresh_word_embed(game)
+            await self._finish_word(channel, channel_id, game)
             return False
 
         current = players[game["turn"]]
@@ -622,14 +744,13 @@ class Games(commands.Cog):
         delay: float,
     ) -> None:
         await asyncio.sleep(max(0, delay))
-        if self.word_games.get(channel_id) is not game or game.get("turn_token", 0) != turn_token:
+        if self.word_games.get(channel_id) is not game or game.get("lobby") or game.get("turn_token", 0) != turn_token:
             return
         players = game["players"]
         loser = players.pop(game["turn"])
         game.setdefault("eliminated", set()).add(loser)
         log.info("word_player_eliminated channel=%s reason=timeout", channel_id)
         if len(players) <= 1:
-            self.word_games.pop(channel_id, None)
             game["winner"] = players[0] if players else None
             game["turn"] = 0
             game["status"] = self._elimination_status(game, [loser], finished=True)
@@ -637,7 +758,7 @@ class Games(commands.Cog):
                 "word_game_finished channel=%s reason=timeout players_remaining=%d",
                 channel_id, len(players),
             )
-            await self._refresh_word_embed(game)
+            await self._finish_word(channel, channel_id, game)
             return
         # Reward every player still in the game when someone is eliminated.
         for player in players:
@@ -650,7 +771,7 @@ class Games(commands.Cog):
         game["status"] = self._elimination_status(game, [loser])
         await self._refresh_word_embed(game)
         await asyncio.sleep(3)
-        if self.word_games.get(channel_id) is not game:
+        if self.word_games.get(channel_id) is not game or game.get("lobby"):
             return
         game.pop("status", None)
         await self._advance_word_turn(channel, channel_id, game, turn_token + 1)
@@ -674,10 +795,13 @@ class Games(commands.Cog):
             status += f"\n남은 시간: <t:{int(time.time())}:R>"
         return status
 
-    @commands.command(name="타자", aliases=["타자연습"])
+    @commands.hybrid_command(name="타자", description="한국어 문장 타자 연습을 시작해요", aliases=["타자연습"])
     async def start_typing(self, ctx: commands.Context) -> None:
+        if ctx.channel.id in self.word_games:
+            await ctx.send("이 채널의 게임이 끝난 뒤 연습해 주세요.")
+            return
         if ctx.author.id in self.typing_games:
-            await ctx.reply("타자 연습이 이미 진행 중이에요. 문장을 입력하거나 `ㅍ타자취소`로 취소하세요.", mention_author=False)
+            await ctx.reply("타자 연습이 이미 진행 중이에요. 문장을 입력하거나 `ㅁ타자취소`로 취소하세요.", mention_author=False)
             return
         if not self.sentences:
             await ctx.reply("문장 자료를 읽지 못했어요.", mention_author=False)
@@ -700,7 +824,7 @@ class Games(commands.Cog):
         }
         await delete_command(ctx)
 
-    @commands.command(name="타자취소")
+    @commands.hybrid_command(name="타자취소", description="진행 중인 타자 연습을 취소해요")
     async def cancel_typing(self, ctx: commands.Context) -> None:
         if self.typing_games.pop(ctx.author.id, None) is None:
             await ctx.reply("진행 중인 타자 연습이 없어요.", mention_author=False)
@@ -709,7 +833,11 @@ class Games(commands.Cog):
 
     @commands.Cog.listener()
     async def on_message(self, message: discord.Message) -> None:
-        if message.author.bot:
+        if message.author.bot or message.content.startswith(str(self.bot.command_prefix)):
+            return
+        active = self.word_games.get(message.channel.id)
+        if active and active.get("race"):
+            await self._race_input(message, active)
             return
 
         typing = self.typing_games.get(message.author.id)
@@ -731,6 +859,9 @@ class Games(commands.Cog):
                 f"입력 길이: **{len(message.content)}자** · 걸린 시간: **{elapsed:.2f}초**\n"
                 f"정확도: **{accuracy:.2f}%**"
             )
+            if message.guild and message.content == expected:
+                embed.description += badge_notice(await award(
+                    self.bot, message.guild.id, message.author.id, "practice", speed))
             embed.set_author(name=message.author.display_name, icon_url=message.author.display_avatar.url)
             set_command_footer(embed, message.author)
             try:
@@ -755,7 +886,8 @@ class Games(commands.Cog):
             game["delete_failed"] = True
         except discord.HTTPException:
             pass
-        if message.author.id != current_id:
+        if (self.word_games.get(message.channel.id) is not game or game.get("lobby")
+                or not players or players[game["turn"]] != current_id or message.author.id != current_id):
             return
         word = message.content.strip().lower()
         last = str(game["last"])

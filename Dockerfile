@@ -1,3 +1,10 @@
+FROM python:3.12-slim AS mixer
+WORKDIR /build
+RUN apt-get update && apt-get install -y --no-install-recommends g++ make
+COPY Makefile .
+COPY audio/pcm.cpp audio/
+RUN make native && python -c "from audio._pcm import mix_frames; assert len(mix_frames()) == 3840"
+
 FROM python:3.12-slim
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
@@ -11,5 +18,6 @@ WORKDIR /app
 COPY requirements.txt ./
 RUN pip install --no-cache-dir -r requirements.txt
 COPY . .
+COPY --from=mixer /build/audio/_pcm*.so ./audio/
 
 CMD ["python", "main.py"]

@@ -1,4 +1,4 @@
-"""+타임아웃 / +타임아웃해제 (디스코드 기본 타임아웃 기능 사용 → 시간이 지나면 디스코드가 자동 해제)."""
+"""ㅁ타임아웃 / ㅁ타임아웃해제 (디스코드 기본 타임아웃 기능 사용 → 시간이 지나면 디스코드가 자동 해제)."""
 
 from __future__ import annotations
 
@@ -83,8 +83,8 @@ class DurationConverter(commands.Converter):
 
 
 USAGE = (
-    "사용법: `+탐아 @유저 10분 [사유]` 또는 `+탐아 @유저 15시 30분까지 [사유]`\n"
-    "(닉네임에 띄어쓰기가 있어도 돼요: `+탐아 ts pig 47초`)"
+    "사용법: `ㅁ탐아 @유저 10분 [사유]` 또는 `ㅁ탐아 @유저 15시 30분까지 [사유]`\n"
+    "(닉네임에 띄어쓰기가 있어도 돼요: `ㅁ탐아 ts pig 47초`)"
 )
 
 
@@ -158,12 +158,15 @@ class Moderation(commands.Cog):
             return "봇 역할이 대상보다 낮아요. 서버 설정에서 봇 역할을 더 위로 올려주세요."
         return None
 
-    @commands.command(name="타임아웃", aliases=["탐아", "timeout", "뮤트"])
+    @commands.hybrid_command(name="타임아웃", description="멤버에게 일정 시간 타임아웃을 적용해요", aliases=["탐아", "timeout", "뮤트"])
+    @discord.app_commands.describe(args="@멤버 시간 [사유] (예시: @멤버 10분 도배)")
+    @discord.app_commands.default_permissions(moderate_members=True)
     @commands.guild_only()
     @commands.has_guild_permissions(moderate_members=True)
     @commands.bot_has_guild_permissions(moderate_members=True)
     async def timeout(self, ctx: commands.Context, *, args: str = ""):
-        """+타임아웃 @유저 10분 [사유]"""
+        """ㅁ타임아웃 @유저 10분 [사유]"""
+        await ctx.defer()
         member, duration, reason = await self._parse_timeout_args(ctx, args)
         if err := self._check_target(ctx, member):
             await ctx.reply(f"❌ {err}", mention_author=False)
@@ -179,12 +182,15 @@ class Moderation(commands.Cog):
             msg += f"\n사유: {reason}"
         await ctx.reply(msg, mention_author=False, allowed_mentions=discord.AllowedMentions(users=False))
 
-    @commands.command(name="타임아웃해제", aliases=["탐아해제", "untimeout", "언뮤트"])
+    @commands.hybrid_command(name="타임아웃해제", description="멤버의 타임아웃을 해제해요", aliases=["탐아해제", "untimeout", "언뮤트"])
+    @discord.app_commands.describe(args="@멤버 [사유]")
+    @discord.app_commands.default_permissions(moderate_members=True)
     @commands.guild_only()
     @commands.has_guild_permissions(moderate_members=True)
     @commands.bot_has_guild_permissions(moderate_members=True)
     async def untimeout(self, ctx: commands.Context, *, args: str = ""):
-        """+타임아웃해제 @유저 [사유]"""
+        """ㅁ타임아웃해제 @유저 [사유]"""
+        await ctx.defer()
         tokens = args.split()
         member, reason = None, None
         for i in range(len(tokens), 0, -1):  # 가장 긴 이름부터 시도, 나머지는 사유
@@ -193,7 +199,7 @@ class Moderation(commands.Cog):
                 reason = " ".join(tokens[i:]) or None
                 break
         if member is None:
-            raise commands.BadArgument("해당 멤버를 찾을 수 없어요. 사용법: `+탐아해제 @유저` 또는 `+탐아해제 닉네임`")
+            raise commands.BadArgument("해당 멤버를 찾을 수 없어요. 사용법: `ㅁ탐아해제 @유저` 또는 `ㅁ탐아해제 닉네임`")
         if not member.is_timed_out():
             await ctx.reply(f"ℹ️ {member.display_name}님은 타임아웃 상태가 아니에요.", mention_author=False)
             return
